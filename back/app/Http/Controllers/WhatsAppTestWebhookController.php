@@ -2,13 +2,11 @@
 
 namespace App\Http\Controllers;
 
-use App\Jobs\RespondToWhatsAppSupportMessage;
 use App\Models\SupportCase;
 use App\Services\SupportRealtime;
 use App\Services\WhatsAppSupportBot;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use JsonException;
 
@@ -111,7 +109,7 @@ class WhatsAppTestWebhookController extends Controller
                     }
 
                     $name = $this->customerName((array) ($value['contacts'] ?? []), $contact);
-                    $stored = $this->storeInboxMessage($event, $contact, $name, $text, $message['timestamp'] ?? null, $botEnabled, $choice, $location);
+                    $stored = $this->storeInboxMessage($event, $contact, $name, $text, $message['timestamp'] ?? null, $botEnabled);
                     if ($stored === null) {
                         continue;
                     }
@@ -184,10 +182,9 @@ class WhatsAppTestWebhookController extends Controller
         return self::UNKNOWN_CONTACT;
     }
 
-    private function storeInboxMessage(array $event, string $contact, string $name, string $text, mixed $timestamp, bool $botEnabled,
-        ?string $choice, ?array $location): ?array
+    private function storeInboxMessage(array $event, string $contact, string $name, string $text, mixed $timestamp, bool $botEnabled): ?array
     {
-        return DB::transaction(function () use ($event, $contact, $name, $text, $timestamp, $botEnabled, $choice, $location) {
+        return DB::transaction(function () use ($event, $contact, $name, $text, $timestamp, $botEnabled) {
             // El registro del evento y el mensaje se confirman juntos para admitir reintentos de Meta.
             if (!DB::table('whatsapp_test_events')->insertOrIgnore($event)) {
                 return null;
@@ -236,10 +233,6 @@ class WhatsAppTestWebhookController extends Controller
             $message = $case->messages()->create(['author' => $fromApp ? 'whatsapp_app' : 'customer', 'text' => $text]);
 
             $inboundId = $deliverToBot && $case->mode === 'bot' ? $message->id : null;
-            if ($inboundId !== null && config('services.whatsapp_webhook.bot_queue') === 'database') {
-                Bus::dispatch((new RespondToWhatsAppSupportMessage($case->id, $inboundId, $choice, $location))->onConnection('whatsapp_support'));
-                $inboundId = null;
-            }
 
             return [$case, $inboundId];
         }, 3);

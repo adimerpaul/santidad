@@ -6,8 +6,7 @@
         <div><h1>Atención al cliente</h1><p>Un WhatsApp para todas las sucursales. Cada consulta, con su equipo.</p></div>
       </div>
       <div v-if="!demo" class="row q-gutter-sm">
-        <q-btn v-if="isAdmin || store.user?.agencia_id" flat no-caps color="teal-8" :icon="isAdmin ? 'smart_toy' : 'edit_note'"
-               :label="isAdmin ? 'Control de IA' : 'Sugerir ejemplo'" @click="aiPanelOpen = true" />
+        <q-btn v-if="isAdmin" flat no-caps color="teal-8" icon="smart_toy" label="Control de IA" @click="aiPanelOpen = true" />
         <q-btn outline no-caps color="teal-8" icon="visibility" label="Probar demostración" @click="startDemo" />
         <q-btn unelevated no-caps color="teal-8" icon="add" label="Nuevo caso" :disable="!store.user?.id" @click="openCreate" />
       </div>
@@ -127,7 +126,7 @@
       </section>
     </div>
 
-    <SupportAiPanel v-if="!demo && api && (isAdmin || store.user?.agencia_id)" v-model="aiPanelOpen" :api="api" :admin="isAdmin" />
+    <SupportAiPanel v-if="!demo && api && isAdmin" v-model="aiPanelOpen" :api="api" />
     <q-dialog v-model="detailsOpen" position="right">
       <q-card v-if="selected" class="support-details">
         <q-card-section class="row items-center justify-between"><h2>Detalles de atención</h2><q-btn flat round dense icon="close" v-close-popup aria-label="Cerrar detalles" /></q-card-section>

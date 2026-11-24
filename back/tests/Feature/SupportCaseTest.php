@@ -7,8 +7,6 @@ use App\Models\SupportCase;
 use App\Models\User;
 use App\Services\AIIntentService;
 use App\Services\PromotionPricingService;
-use App\Services\WhatsAppSupportBot;
-use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -23,7 +21,7 @@ class SupportCaseTest extends TestCase
     {
         parent::setUp();
         config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
-        config(['services.support_realtime' => [], 'services.whatsapp_webhook.graph_version' => 'v25.0', 'services.whatsapp_webhook.bot_queue' => 'sync']);
+        config(['services.support_realtime' => [], 'services.whatsapp_webhook.graph_version' => 'v25.0']);
         DB::purge('sqlite');
 
         Schema::create('agencias', function (Blueprint $table) {
@@ -61,7 +59,6 @@ class SupportCaseTest extends TestCase
             '2026_11_16_000002_add_whatsapp_replies_to_support.php',
             '2026_11_20_000001_add_whatsapp_bot_step_to_support_cases.php',
             '2026_11_20_000002_add_whatsapp_assistant_configuration.php',
-            '2026_11_20_000003_create_whatsapp_support_jobs.php',
             '2026_11_24_000001_create_whatsapp_ai_control_tables.php',
         ] as $file) {
             (require database_path('migrations/' . $file))->up();
@@ -519,23 +516,6 @@ class SupportCaseTest extends TestCase
         $this->getJson('/api/support/cases')->assertJsonPath('data.0.bot_indicator', 'human');
     }
 
-    public function test_whatsapp_queue_deduplicates_inbound_and_interprets_only_after_webhook(): void
-    {
-        $this->enableBot();
-        config(['services.whatsapp_webhook.bot_queue' => 'database']);
-        $this->postWhatsAppText('wamid.queue', 'Hola')->assertOk();
-        $this->postWhatsAppText('wamid.queue', 'Hola')->assertOk();
-        $this->assertDatabaseCount('whatsapp_support_jobs', 1);
-        Http::assertNothingSent();
-
-        $case = SupportCase::firstOrFail();
-        $message = $case->messages()->firstOrFail();
-        app('queue')->connection('whatsapp_support')->pop()->fire();
-        app(WhatsAppSupportBot::class)->respond($case->id, $message->id);
-        Http::assertSentCount(1);
-        $this->assertDatabaseCount('whatsapp_support_jobs', 0);
-    }
-
     public function test_whatsapp_routes_repeated_unclear_messages_and_prompt_injection_to_people(): void
     {
         $this->enableBot();
@@ -588,141 +568,76 @@ class SupportCaseTest extends TestCase
         $this->assertStringContainsString('*Central*' . "\n" . 'Horario informado: 08:00 a 20:00', $this->lastBotText());
     }
 
-    public function test_cloudflare_calls_verified_tools_and_never_sends_model_prose(): void
+    public function test_whatsapp_responds_locally_without_a_worker_even_with_cloudflare_configured(): void
     {
         $this->configureCloudflare();
-        DB::table('agencias')->where('id', 1)->update(['direccion' => 'Calle Ñuflo 123']);
+        DB::table('agencias')->where('id', 1)->update(['direccion' => 'Calle Nuflo 123']);
         Http::preventStrayRequests();
-        Http::fake([
-            'https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.bot']]]),
-            'https://api.cloudflare.com/*' => Http::response($this->cloudflareTool('consultar_sucursales', 'direccion')),
-        ]);
+        Http::fake(['https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.bot']]])]);
 
-        $this->postWhatsAppText('wamid.cloudflare', 'Dirección de Central. Soy Alicia 59178887777')->assertOk();
-        $this->postWhatsAppText('wamid.cloudflare', 'Dirección de Central. Soy Alicia 59178887777')->assertOk();
-        Http::assertNothingSent();
-        $this->assertDatabaseCount('whatsapp_support_jobs', 1);
-        app('queue')->connection('whatsapp_support')->pop()->fire();
-        Http::assertSent(fn ($request) => $request->hasHeader('Authorization', 'Bearer fake-cloudflare')
-            && !str_contains($request->body(), 'Alicia') && !str_contains($request->body(), '59178887777'));
-        $this->assertStringContainsString('Calle Ñuflo 123', $this->lastBotText());
-        $this->assertStringNotContainsString('999 Bs', $this->lastBotText());
-        $this->assertDatabaseHas('support_cases', ['mode' => 'bot', 'whatsapp_indicator' => 'ai']);
-        $this->assertSame(17, app(AIIntentService::class)->summary()['neurons']);
-        Http::assertSentCount(2);
+        $this->postWhatsAppText('wamid.local', 'Dirección de Central')->assertOk();
+        $this->postWhatsAppText('wamid.local', 'Dirección de Central')->assertOk();
+
+        Http::assertSentCount(1);
+        $this->assertStringContainsString('Calle Nuflo 123', $this->lastBotText());
+        $this->assertDatabaseCount('support_messages', 2);
+        $this->assertDatabaseHas('support_cases', ['mode' => 'bot', 'whatsapp_indicator' => 'automatic']);
+        $this->assertSame(0, app(AIIntentService::class)->summary()['requests']);
     }
 
-    public function test_cloudflare_uses_secondary_and_falls_back_after_rate_limit(): void
-    {
-        $this->configureCloudflare();
-        config(['services.whatsapp_ai.fallback_model' => AIIntentService::MODELS[1], 'services.whatsapp_ai.per_user_per_minute' => 5]);
-        Http::preventStrayRequests();
-        Http::fake([
-            'https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.bot']]]),
-            'https://api.cloudflare.com/*granite-4.0-h-micro' => Http::sequence()->push([], 503)->push([], 429),
-            'https://api.cloudflare.com/*gpt-oss-20b' => Http::response($this->cloudflareTool('consultar_sucursales', 'horario')),
-        ]);
-        $this->postWhatsAppText('wamid.secondary', 'Horario de Central')->assertOk();
-        app('queue')->connection('whatsapp_support')->pop()->fire();
-        $this->assertDatabaseHas('support_cases', ['whatsapp_indicator' => 'ai']);
-        Http::assertSentCount(3);
-
-        $this->postWhatsAppText('wamid.rate-limit', 'Horario de Norte')->assertOk();
-        app('queue')->connection('whatsapp_support')->pop()->fire();
-        $this->assertStringContainsString('*Norte*', $this->lastBotText());
-        Http::assertSentCount(5);
-        $this->assertTrue(app(AIIntentService::class)->summary()['circuit_open']);
-
-        $this->postWhatsAppText('wamid.medical', '¿Qué dosis debo tomar?')->assertOk();
-        app('queue')->connection('whatsapp_support')->pop()->fire();
-        $this->assertStringContainsString('profesional autorizado', $this->lastBotText());
-        $this->assertDatabaseHas('support_cases', ['mode' => 'manual']);
-        Http::assertSentCount(6);
-    }
-
-    public function test_cloudflare_invalid_tools_and_budget_preserve_local_replies(): void
-    {
-        $this->configureCloudflare();
-        config(['services.whatsapp_ai.daily_neurons' => 200, 'services.whatsapp_ai.reserve_neurons' => 100]);
-        Http::preventStrayRequests();
-        Http::fake([
-            'https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.bot']]]),
-            'https://api.cloudflare.com/*' => Http::sequence()
-                ->push([], 503)
-                ->push($this->cloudflareTool('ejecutar_sql', 'horario')),
-        ]);
-        $this->postWhatsAppText('wamid.invalid', 'Horario de Central')->assertOk();
-        app('queue')->connection('whatsapp_support')->pop()->fire();
-        $this->assertStringContainsString('*Central*', $this->lastBotText());
-        $this->travel(2)->minutes();
-        $this->postWhatsAppText('wamid.budget', 'Horario de Norte')->assertOk();
-        app('queue')->connection('whatsapp_support')->pop()->fire();
-        $this->assertStringContainsString('*Norte*', $this->lastBotText());
-        Http::assertSentCount(4);
-    }
-
-    public function test_cloudflare_recovers_automatically_after_a_temporary_circuit_breaker(): void
+    public function test_cloudflare_panel_saves_settings_and_only_probes_for_admin(): void
     {
         $this->configureCloudflare();
         Http::preventStrayRequests();
-        $attempts = 0;
-        Http::fake([
-            'https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.bot']]]),
-            'https://api.cloudflare.com/*' => function () use (&$attempts) {
-                if (++$attempts === 1) {
-                    throw new ConnectionException('timeout simulado');
-                }
-                if ($attempts === 2) {
-                    return Http::response([], 429);
-                }
-                return Http::response($this->cloudflareTool('consultar_sucursales', 'horario'));
-            },
-        ]);
-        $this->postWhatsAppText('wamid.pause', 'Horario de Central')->assertOk();
-        app('queue')->connection('whatsapp_support')->pop()->fire();
-        $this->assertSame(2, $attempts);
-        $this->assertTrue(app(AIIntentService::class)->summary()['circuit_open']);
-        $this->travel(2)->minutes();
-        $this->postWhatsAppText('wamid.recovers', 'Horario de Norte')->assertOk();
-        app('queue')->connection('whatsapp_support')->pop()->fire();
-        $this->assertSame(3, $attempts);
-        $this->assertDatabaseHas('support_cases', ['whatsapp_indicator' => 'ai']);
-    }
+        Http::fake(['https://api.cloudflare.com/*' => Http::response([
+            'success' => true,
+            'result' => ['response' => 'OK', 'usage' => ['neurons' => 17, 'prompt_tokens' => 52, 'completion_tokens' => 24]],
+        ])]);
 
-    public function test_cloudflare_administration_and_supervised_examples_respect_roles(): void
-    {
-        $this->configureCloudflare();
         $this->authenticate(2);
         $this->getJson('/api/support/ai')->assertForbidden();
-        $this->postJson('/api/support/ai/examples', ['example' => '¿Puedo pasar tempranito?', 'topic' => 'horario'])->assertNoContent();
-        $id = DB::table('whatsapp_ai_examples')->value('id');
-        $this->patchJson("/api/support/ai/examples/$id", ['approved' => true])->assertForbidden();
-        $this->postJson('/api/support/ai/examples', ['example' => 'Soy 59178887777', 'topic' => 'horario'])->assertUnprocessable();
+        $this->postJson('/api/support/ai/connection')->assertForbidden();
+        Http::assertNothingSent();
+
         $this->authenticate(1);
         $this->getJson('/api/support/ai')->assertOk()->assertJsonMissingPath('api_key')->assertJsonMissingPath('account_id');
-        $this->putJson('/api/support/ai', ['enabled' => false, 'model' => AIIntentService::MODELS[1], 'limit' => 1500])
-            ->assertOk()->assertJsonPath('settings.limit', 1500)->assertJsonPath('enabled', false);
-        $this->postJson('/api/support/ai/preview', ['question' => '¿Puedo pasar tempranito?'])->assertOk()->assertJsonPath('indicator', 'waiting');
-        $this->patchJson("/api/support/ai/examples/$id", ['approved' => true])->assertNoContent();
-        $this->postJson('/api/support/ai/preview', ['question' => '¿Puedo pasar tempranito?'])->assertOk()->assertJsonPath('indicator', 'automatic');
+        $this->putJson('/api/support/ai', ['enabled' => true, 'model' => AIIntentService::MODELS[1], 'limit' => 1500])
+            ->assertOk()->assertJsonPath('settings.limit', 1500)->assertJsonPath('settings.enabled', true)->assertJsonPath('enabled', false);
+        $this->postJson('/api/support/ai/connection')->assertOk()->assertJsonPath('available', true);
+        $this->getJson('/api/support/ai')->assertOk()->assertJsonPath('requests', 1)->assertJsonPath('neurons', 17)
+            ->assertJsonPath('budget', 17)->assertJsonPath('success', 0);
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), AIIntentService::MODELS[1])
+            && $request->hasHeader('Authorization', 'Bearer fake-cloudflare'));
         $this->assertDatabaseCount('support_messages', 0);
     }
 
-    private function cloudflareTool(string $tool, string $topic): array
+    public function test_cloudflare_probe_records_failures_and_pauses_after_rate_limit(): void
     {
-        return ['success' => true, 'result' => [
-            'choices' => [['message' => ['content' => '999 Bs', 'tool_calls' => [
-                ['function' => ['name' => $tool, 'arguments' => json_encode(['tema' => $topic])]],
-            ]]]],
-            'usage' => ['neurons' => 17, 'prompt_tokens' => 52, 'completion_tokens' => 24],
-        ]];
+        $this->configureCloudflare();
+        $this->authenticate(1);
+        Http::preventStrayRequests();
+        Http::fake(['https://api.cloudflare.com/*' => Http::sequence()
+            ->push(['success' => true, 'result' => ['response' => '']])
+            ->push([], 429)
+            ->push(['success' => true, 'result' => ['response' => 'OK']])]);
+
+        $this->postJson('/api/support/ai/connection')->assertOk()->assertJsonPath('available', false);
+        $this->postJson('/api/support/ai/connection')->assertOk()->assertJsonPath('available', false);
+        $this->postJson('/api/support/ai/connection')->assertOk()->assertJsonPath('available', false);
+        $this->getJson('/api/support/ai')->assertOk()->assertJsonPath('invalid', 1)->assertJsonPath('errors', 1)
+            ->assertJsonPath('circuit_open', true);
+        Http::assertSentCount(2);
+
+        $this->travel(2)->minutes();
+        $this->postJson('/api/support/ai/connection')->assertOk()->assertJsonPath('available', true);
+        Http::assertSentCount(3);
     }
 
     private function configureCloudflare(): void
     {
         config([
             'services.whatsapp_webhook.bot_enabled' => true, 'services.whatsapp_webhook.access_token' => 'fake-meta',
-            'services.whatsapp_webhook.bot_queue' => 'database', 'services.whatsapp_ai.enabled' => true,
+            'services.whatsapp_ai.enabled' => true,
             'services.whatsapp_ai.provider' => 'cloudflare', 'services.whatsapp_ai.model' => AIIntentService::MODELS[0],
             'services.whatsapp_ai.account_id' => str_repeat('a', 32), 'services.whatsapp_ai.api_key' => 'fake-cloudflare',
         ]);

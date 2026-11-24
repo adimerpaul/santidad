@@ -7,7 +7,6 @@ use App\Models\Product;
 use App\Models\SupportCase;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
-use Throwable;
 
 class WhatsAppConversation
 {
@@ -23,43 +22,11 @@ class WhatsAppConversation
     ];
 
     public function __construct(private WhatsAppIntentDetector $language, private WhatsAppBranchDirectory $directory,
-        private WhatsAppProductCatalog $catalog, private AIIntentService $ai, private WhatsAppAiExamples $examples)
+        private WhatsAppProductCatalog $catalog, private WhatsAppAiExamples $examples)
     {
     }
 
-    public function plan(SupportCase $case, string $message, ?string $choice, ?array $location = null, bool $allowAi = true): ?array
-    {
-        $text = $this->language->normalize(mb_substr($message, 0, 500));
-        $intents = $this->language->detect($text);
-        $learned = $intents === ['desconocida'] ? $this->examples->lookup($text) : null;
-        if ($learned) {
-            $intents = [$learned];
-        }
-        $resolve = fn (?array $topics = null) => $this->resolve($case, $message, $choice, $location, $topics ?? ($learned ? [$learned] : null));
-        if (!$allowAi || !$this->ai->enabled() || $choice !== null || $location !== null
-            || isset(self::HANDOFFS[$intents[0]]) || in_array($text, ['0', 'menu'], true) || ctype_digit($text)) {
-            return $resolve();
-        }
-
-        preg_match_all('/\b(horarios?|sucursales?|atienden?|abiert[ao]s?|cerrad[ao]s?|hora|ubicacion|direccion|cerca|hoy|manana|domingo|feriado|otra|ahi|precio|producto|stock|pasar|puedo|ir|hola|gracias|adios|cuesta)\b/', $text, $words);
-        $context = $case->whatsapp_context_expires_at?->isFuture() ? ($case->whatsapp_context ?? []) : [];
-        try {
-            $result = $this->ai->decide($case->id, implode(' ', array_slice(array_unique($words[0]), 0, 20)), $intents, [
-                'temas_anteriores' => array_values(array_intersect($context['intents'] ?? [], WhatsAppIntentDetector::OPERATIONAL)),
-                'sucursal_identificada' => !empty($context['branch_id']),
-                'producto_identificado' => !empty($context['product_id']),
-            ], $resolve);
-            if ($result !== null) {
-                return $result;
-            }
-        } catch (Throwable $ignored) {
-            // Un fallo de IA no interrumpe la respuesta local.
-        }
-
-        return $resolve();
-    }
-
-    private function resolve(SupportCase $case, string $message, ?string $choice, ?array $location, ?array $topics): ?array
+    public function plan(SupportCase $case, string $message, ?string $choice, ?array $location = null): ?array
     {
         $step = $case->whatsapp_bot_step;
         $expired = $case->whatsapp_context_expires_at?->isPast();
@@ -147,14 +114,8 @@ class WhatsAppConversation
             $intents = ['horario', 'direccion'];
         }
 
-        if ($intents === ['desconocida'] && $topics) {
-            if (in_array('humano', $topics, true)) {
-                return $this->handoff($memory, 'La consulta requiere atención humana', null);
-            }
-            $operational = array_values(array_intersect($topics, WhatsAppIntentDetector::OPERATIONAL));
-            if ($operational) {
-                $intents = $operational;
-            }
+        if ($intents === ['desconocida'] && ($learned = $this->examples->lookup($text))) {
+            $intents = [$learned];
         }
 
         $indicator = 'automatic';
@@ -227,14 +188,14 @@ class WhatsAppConversation
             return null;
         }
 
-        $first = $this->plan($case, $parts[0], null, allowAi: false);
+        $first = $this->plan($case, $parts[0], null);
         if (($first['indicator'] ?? null) !== 'automatic' || !empty($first['reply'][3])) {
             return $first;
         }
         $followUp = clone $case;
         $followUp->whatsapp_context = $first['context'];
         $followUp->whatsapp_context_expires_at = now()->addMinute();
-        $second = $this->plan($followUp, 'y ' . $parts[1], null, allowAi: false);
+        $second = $this->plan($followUp, 'y ' . $parts[1], null);
         if (($second['indicator'] ?? null) !== 'automatic' || !empty($second['reply'][3])) {
             return $second;
         }

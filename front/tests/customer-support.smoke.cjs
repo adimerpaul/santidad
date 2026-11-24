@@ -34,7 +34,7 @@ async function main () {
       const request = route.request()
       const pathname = new URL(request.url()).pathname
       const method = request.method()
-      if (pathname.endsWith('/support/ai/examples')) return route.fulfill({ json: [] })
+      if (pathname.endsWith('/support/ai/connection')) return route.fulfill({ json: { available: true } })
       if (pathname.endsWith('/support/ai')) {
         return route.fulfill({ json: {
           configured: true, enabled: false, circuit_open: false, models: ['@cf/ibm-granite/granite-4.0-h-micro'],
@@ -208,7 +208,11 @@ async function main () {
     await page.getByText('Abrir Atención al cliente', { exact: true }).click()
     await page.getByRole('button', { name: 'Control de IA', exact: true }).click()
     const aiPanel = page.getByRole('dialog').filter({ hasText: 'Inteligencia artificial de WhatsApp' })
-    await aiPanel.getByText('IA en pausa', { exact: true }).waitFor()
+    await aiPanel.getByText('Cloudflare configurado', { exact: true }).waitFor()
+    assert.equal(await aiPanel.getByText('Ejemplos supervisados', { exact: true }).count(), 0)
+    assert.equal(await aiPanel.getByRole('button', { name: 'Probar respuesta' }).count(), 0)
+    await aiPanel.getByRole('button', { name: 'Probar conexión' }).click()
+    await aiPanel.getByText('Cloudflare respondió.', { exact: true }).waitFor()
     await aiPanel.getByRole('button', { name: 'Cerrar', exact: true }).click()
     await aiPanel.waitFor({ state: 'hidden' })
     await page.locator('.conversation-item').filter({ hasText: 'Cliente web' }).click()

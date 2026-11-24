@@ -46,21 +46,19 @@ En un entorno de prueba, desde `back`, revisa `php artisan migrate:status` y apl
 | Variable | Uso |
 | --- | --- |
 | `WHATSAPP_BOT_ENABLED` | `true` permite respuestas automáticas. El valor por defecto es `false`. Los casos manuales requieren **Activar bot** desde la bandeja. |
-| `WHATSAPP_BOT_QUEUE` | `sync` ejecuta solo reglas locales después de responder al webhook. Usa `database` con un proceso permanente para trabajo en segundo plano. |
 | `WHATSAPP_CONTEXT_HOURS` | 48 horas por defecto. Admite de 1 a 168 horas. |
 | `WHATSAPP_CATALOG_PRICE_CHANNEL` | Vacía omite precios. `physical` permite cotizar el precio vigente de mostrador en la sucursal identificada. |
-| `AI_ENABLED`, `AI_PROVIDER` | La IA viene apagada. Usa `AI_ENABLED=true` y `AI_PROVIDER=cloudflare` con `WHATSAPP_BOT_QUEUE=database` para habilitarla. |
+| `AI_ENABLED`, `AI_PROVIDER` | `AI_ENABLED` es la preferencia inicial del panel. El proveedor para la prueba de conexión es `cloudflare`. |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | ID de la cuenta y token de API con acceso de Workers AI para esa cuenta. Guárdalos en el entorno privado de Laravel. |
-| `CLOUDFLARE_AI_MODEL`, `CLOUDFLARE_AI_FALLBACK_MODEL` | Principal `@cf/ibm-granite/granite-4.0-h-micro`. Respaldo opcional `@cf/openai/gpt-oss-20b`. |
+| `CLOUDFLARE_AI_MODEL` | Modelo para la prueba de conexión. Por defecto, `@cf/ibm-granite/granite-4.0-h-micro`. |
 | `CLOUDFLARE_AI_DAILY_NEURONS`, `CLOUDFLARE_AI_RESERVE_NEURONS` | Cupo local diario de 10 000 y reserva de 100 por llamada por defecto. El contador usa UTC y ajusta la reserva al consumo que reporta la API cuando está disponible. Revisa el consumo total de la cuenta en Cloudflare. |
-| `CLOUDFLARE_AI_REFINE` | `false` por defecto. Con `true`, el modelo puede elegir entre tonos aprobados para respuestas con datos verificados. |
-| `AI_TIMEOUT`, `AI_MAX_INPUT_TOKENS`, `AI_MAX_OUTPUT_TOKENS` | 4 segundos, 8192 y 256 por defecto. El límite de entrada aplica en bytes al cuerpo completo como cota conservadora. |
-| `AI_PER_USER_PER_MINUTE`, `AI_CONCURRENCY` | 2 solicitudes por conversación y minuto y 2 solicitudes simultáneas por defecto. Usa una caché compartida entre procesos para mantener el límite global. |
+| `AI_TIMEOUT`, `AI_MAX_OUTPUT_TOKENS` | 4 segundos y 256 tokens de salida por defecto para la prueba. |
+| `AI_PER_USER_PER_MINUTE`, `AI_CONCURRENCY` | 2 pruebas por minuto y 2 solicitudes simultáneas por defecto. Usa una caché compartida entre procesos para mantener el límite global. |
 | `WHATSAPP_PUBLIC_DELIVERY`, `WHATSAPP_PUBLIC_PAGOS` | Textos públicos aprobados para consultas sobre entregas y medios de pago. |
 
 [API de Workers AI](https://developers.cloudflare.com/workers-ai/get-started/rest-api/) · [Uso y precios](https://developers.cloudflare.com/workers-ai/platform/pricing/)
 
-Con `WHATSAPP_BOT_QUEUE=database`, ejecuta el proceso desde `back` con `php artisan queue:work whatsapp_support --queue=whatsapp-support --timeout=60`. Gestiona su arranque y reinicio con el supervisor de procesos del servidor. Recarga la configuración cacheada y reinicia el worker después de cambiarla. La tarea se almacena junto con el mensaje. La cola revisa el modo del caso, el último mensaje y la ventana de 24 horas antes del envío. Si llegan varios mensajes antes de que el proceso responda, se conserva el historial y se prioriza el último. Un envío sin confirmación queda en el historial para revisión.
+El bot usa las reglas locales después de responder al webhook. Revisa el modo del caso, el último mensaje y la ventana de 24 horas antes de enviar. Al actualizar una instalación que usaba la cola MySQL de WhatsApp, detén y deshabilita el proceso dedicado a esa cola. La tabla histórica se conserva para revisión y los trabajos antiguos quedan sin ejecutar.
 
 ### Horarios y catálogo
 
@@ -92,9 +90,7 @@ El catálogo queda cerrado al aplicar la migración. Clasifica cada producto rev
 - «¿Tienen Umbrela de 50 ml?» → busca presentaciones autorizadas y comprueba el inventario de la sucursal elegida. La disponibilidad es informativa y no implica una reserva.
 - «Quiero hablar con alguien de Ex Terminal» → pasa a atención manual. Si el caso estaba sin asignar y la sucursal es inequívoca, queda allí y se avisa por la conexión en vivo. La bandeja muestra el motivo interno.
 
-Workers AI interpreta consultas elegibles a partir de señales permitidas y propone una acción. Laravel valida la acción, consulta los horarios, las direcciones, el stock y el precio vigente en Santidad, y genera la respuesta. Las consultas sensibles pasan al equipo. Si falla el proveedor o se alcanza un límite, el bot usa las reglas locales, pide aclaración o deriva. Antes de habilitar el canal público, revisa los términos de Cloudflare, del modelo y de Meta. [Funciones de Workers AI](https://developers.cloudflare.com/workers-ai/features/function-calling/traditional/) · [Uso de datos](https://developers.cloudflare.com/workers-ai/platform/data-usage/) · [Términos de Cloudflare](https://www.cloudflare.com/service-specific-terms-developer-platform/)
-
-Después de configurar el entorno, ejecuta `php artisan config:cache` si tu despliegue usa caché de configuración y reinicia el proceso de la cola. En **Atención al cliente → Control de IA**, el administrador puede probar la conexión y previsualizar una respuesta sin enviar WhatsApp. También puede ejecutar `php artisan whatsapp:assistant probe` desde `back`. Los ejemplos sugeridos solo se usan después de la aprobación y aplican a la frase normalizada.
+En **Atención al cliente → Control de IA**, el administrador puede ver las métricas y guardar la configuración. **Probar conexión** envía un texto ficticio a Cloudflare. También puede ejecutar `php artisan whatsapp:assistant probe` desde `back`. Recarga la configuración de Laravel si usas caché y cambias las credenciales.
 
 `php artisan whatsapp:assistant metrics` muestra los últimos estados agregados de los casos. `php artisan whatsapp:assistant prune` elimina la memoria conversacional y los límites de IA vencidos. El programador de Laravel ejecuta esa tarea diariamente. El historial de atención y los registros de deduplicación siguen la retención del sistema. Quedan pendientes la sincronización de estados de entrega, imágenes de producto, plantillas para fuera de la ventana de atención y el ingreso automático de pedidos de la web o la app.
 

@@ -25,14 +25,14 @@ class WhatsAppSupportBot
         return config('services.whatsapp_webhook.bot_enabled', false) && $this->whatsapp->isConfigured();
     }
 
-    public function respond(int $caseId, int $inboundId, ?string $choice = null, ?array $location = null, bool $allowAi = false): void
+    public function respond(int $caseId, int $inboundId, ?string $choice = null, ?array $location = null): void
     {
         $original = SupportCase::find($caseId);
         $inbound = $original && $this->canRespond($original) ? $this->currentInbound($original, $inboundId) : null;
         if (!$inbound) {
             return;
         }
-        $plan = $this->conversation->plan($original, $inbound->text, $choice, $location, $allowAi);
+        $plan = $this->conversation->plan($original, $inbound->text, $choice, $location);
 
         $updated = DB::transaction(function () use ($caseId, $inboundId, $choice, $original, $plan, $inbound) {
             $case = SupportCase::lockForUpdate()->find($caseId);

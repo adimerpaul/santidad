@@ -122,10 +122,6 @@ Route::group(['middleware' => 'auth:sanctum'], function () {
         Route::get('/', 'show');
         Route::put('/', 'update');
         Route::post('connection', 'probe');
-        Route::post('preview', 'preview');
-        Route::get('examples', 'examples');
-        Route::post('examples', 'suggest');
-        Route::patch('examples/{id}', 'approve')->whereNumber('id');
     });
 
     Route::apiResource('publicidad', App\Http\Controllers\PublicidadController::class);
