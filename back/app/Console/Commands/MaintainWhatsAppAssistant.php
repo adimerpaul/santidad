@@ -2,15 +2,16 @@
 
 namespace App\Console\Commands;
 
+use App\Services\AIIntentService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
 class MaintainWhatsAppAssistant extends Command
 {
-    protected $signature = 'whatsapp:assistant {action : prune o metrics}';
+    protected $signature = 'whatsapp:assistant {action : prune, metrics o probe}';
     protected $description = 'Limpia contexto vencido o consulta el estado agregado del asistente';
 
-    public function handle(): int
+    public function handle(AIIntentService $ai): int
     {
         if ($this->argument('action') === 'prune') {
             $expired = DB::table('support_cases')->where('whatsapp_context_expires_at', '<=', now());
@@ -28,7 +29,15 @@ class MaintainWhatsAppAssistant extends Command
             $this->table(['Estado', 'Casos'], $rows->map(fn ($row) => [$row->whatsapp_indicator, $row->total]));
             return self::SUCCESS;
         }
-        $this->error('Acción inválida. Usa prune o metrics.');
+        if ($this->argument('action') === 'probe') {
+            if ($ai->probe()) {
+                $this->info('Cloudflare respondió a la prueba ficticia.');
+                return self::SUCCESS;
+            }
+            $this->error('Cloudflare no respondió. Revisa las credenciales, el modelo y el presupuesto.');
+            return self::FAILURE;
+        }
+        $this->error('Acción inválida. Usa prune, metrics o probe.');
 
         return self::FAILURE;
     }

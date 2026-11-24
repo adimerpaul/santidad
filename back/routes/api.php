@@ -118,6 +118,15 @@ Route::group(['middleware' => 'auth:sanctum'], function () {
         Route::post('cases/{id}/whatsapp-replies', 'sendWhatsAppReply')->whereNumber('id');
         Route::patch('cases/{id}/branch', 'assign')->whereNumber('id');
     });
+    Route::prefix('support/ai')->controller(\App\Http\Controllers\WhatsAppAiController::class)->middleware('throttle:20,1,support-ai')->group(function () {
+        Route::get('/', 'show');
+        Route::put('/', 'update');
+        Route::post('connection', 'probe');
+        Route::post('preview', 'preview');
+        Route::get('examples', 'examples');
+        Route::post('examples', 'suggest');
+        Route::patch('examples/{id}', 'approve')->whereNumber('id');
+    });
 
     Route::apiResource('publicidad', App\Http\Controllers\PublicidadController::class);
     Route::post('publicidad/play', [App\Http\Controllers\PublicidadController::class, 'play']);

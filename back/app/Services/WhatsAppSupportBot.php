@@ -16,7 +16,7 @@ class WhatsAppSupportBot
         4 => 'Hablar con persona',
     ];
     public function __construct(private WhatsAppTestReplies $whatsapp, private SupportRealtime $realtime,
-        private WhatsAppConversation $conversation)
+        private WhatsAppConversation $conversation, private WhatsAppProductCatalog $catalog)
     {
     }
 
@@ -42,14 +42,27 @@ class WhatsAppSupportBot
                 return null;
             }
 
-            [$text, $step, $interactive, $followUp] = ($plan['reply'] ?? $this->nextReply($case->whatsapp_bot_step, $inbound->text, $choice)) + [2 => null, 3 => null];
-            if ($plan && $case->whatsapp_bot_step === null) {
+            foreach ($plan['products'] ?? [] as $productId) {
+                if (!$this->catalog->find($productId)) {
+                    $plan = [
+                        'reply' => ['El equipo puede orientarte sobre cómo continuar con esta consulta.', null],
+                        'context' => [], 'indicator' => 'human', 'reason' => 'La autorización del catálogo cambió',
+                    ];
+                    break;
+                }
+            }
+            [$text, $step, $interactive, $followUps] = ($plan['reply'] ?? $this->nextReply($case->whatsapp_bot_step, $inbound->text, $choice)) + [2 => null, 3 => []];
+            if ($plan && ($plan['introduce'] ?? true) && $case->whatsapp_bot_step === null) {
                 $text = "Hola, soy el asistente virtual de Farmacias Santidad Divina.\n\n" . $text;
             }
             // El bloqueo ordena el envío con los cambios a atención manual. No se reintenta la transacción después del envío.
             $state = $this->sendReply($case, $text, $interactive);
-            if ($followUp !== null && $state === 'accepted') {
-                $this->sendReply($case, ...$followUp);
+            $followUpState = $state;
+            foreach ($followUps as $reply) {
+                if ($followUpState !== 'accepted') {
+                    break;
+                }
+                $followUpState = $this->sendReply($case, ...$reply);
             }
 
             $case->whatsapp_indicator = $plan['indicator'] ?? (in_array($step, ['branch', 'product', 'order'], true) ? 'waiting' : 'automatic');
@@ -133,7 +146,7 @@ class WhatsAppSupportBot
         $first = $this->menuButtons($body, [1, 2, 3]);
         $second = $this->menuButtons('¿Prefieres hablar con una persona?', [4]);
 
-        return [$first[0], 'menu', $first[1], $second];
+        return [$first[0], 'menu', $first[1], [$second]];
     }
 
     private function menuButtons(string $body, array $options): array

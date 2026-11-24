@@ -29,7 +29,8 @@ class WhatsAppProductPolicy
     {
         $name = $product->subcategory_id ? DB::table('subcategories')->where('id', $product->subcategory_id)->value('name') : '';
 
-        return (bool) preg_match('/\b(controlad[oa]s?|psicotropic[oa]s?|estupefacientes?|antibioticos?|receta)\b/', $this->language->normalize((string) $name))
+        return (bool) preg_match('/\b(controlad[oa]s?|psicotropic[oa]s?|estupefacientes?|antibioticos?|receta|dispositivos? medicos?|reactivos? de diagnostico)\b/', $this->language->normalize((string) $name))
+            || (bool) preg_match('/^\s*(?:II|NN|DI|RSL)(?:[\s-]*\d)/i', (string) $product->registroSanitario)
             || $this->language->detect((string) $product->nombre)[0] === 'farmaceutica';
     }
 }

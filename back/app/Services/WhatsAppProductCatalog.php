@@ -30,8 +30,12 @@ class WhatsAppProductCatalog
         }
 
         $scores = [];
-        foreach ($this->policy->candidates()->select('id', 'nombre', 'marca', 'nombreComun')->cursor() as $candidate) {
-            $candidateText = $this->normalizePresentation("$candidate->nombre $candidate->marca $candidate->nombreComun");
+        $query = $this->policy->candidates()->select('products.id', 'products.nombre', 'products.marca', 'products.nombreComun');
+        if (Schema::hasTable('categories') && Schema::hasColumn('products', 'category_id')) {
+            $query->leftJoin('categories', 'categories.id', '=', 'products.category_id')->addSelect('categories.name as catalog_category');
+        }
+        foreach ($query->cursor() as $candidate) {
+            $candidateText = $this->normalizePresentation("$candidate->nombre $candidate->marca $candidate->nombreComun $candidate->catalog_category");
             $words = preg_split('/[^a-z0-9]+/', $candidateText);
             $score = 0;
             $strong = false;
@@ -68,7 +72,10 @@ class WhatsAppProductCatalog
     private function terms(string $text): array
     {
         $text = $this->normalizePresentation(mb_substr($text, 0, 240));
-        $terms = preg_split('/[^a-z0-9]+/', preg_replace('/\b(por|ahi|favor|tienen?|hay|cual|cuanto|cuesta|precio|del?|con|para|quedan?|quiero|busco|producto|disponibilidad|stock|en|los?|las?|una?|si|suc|agencia|sucursal|otra|otro|esa|ese|pedir|pedido|hacer|comprar|compra|vale|sale|costo|disponible|buenas)\b/', ' ', $text));
+        $text = preg_replace('/\bshampu\b/', 'shampoo', $text);
+        $text = preg_replace('/\b(?:bloqueador|protector) solar\b/', 'solar', $text);
+        $text = preg_replace('/\b(promociones?|ofertas?|descuentos?|categoria|marca)\b/', '', $text);
+        $terms = preg_split('/[^a-z0-9]+/', preg_replace('/\b(por|ahi|favor|tienen?|hay|que|cual(?:es)?|cuanto|cuesta|precio|del?|con|para|quedan?|quiero|busco|producto|disponibilidad|stock|en|los?|las?|una?|si|suc|agencias?|sucur[sz]al(?:es)?|otra|otro|esa|ese|pedir|pedido|hacer|comprar|compra|vale|sale|costo|disponible|buenas)\b/', ' ', $text));
 
         return array_slice(array_values(array_unique(array_filter($terms, fn ($word) => strlen($word) >= 3 || ctype_digit($word)))), 0, 12);
     }
@@ -93,11 +100,18 @@ class WhatsAppProductCatalog
 
     public function price(Product $product, Agencia $branch): ?string
     {
+        $price = $this->priceValue($product, $branch);
+
+        return $price !== null ? number_format($price, 2, ',', '.') : null;
+    }
+
+    public function priceValue(Product $product, Agencia $branch): ?float
+    {
         if (config('services.whatsapp_webhook.catalog_price_channel') !== 'physical' || !is_numeric($product->precio) || $product->precio <= 0) {
             return null;
         }
 
         $price = $this->pricing->resolve($product, 'physical', $branch->id)['precio_venta'];
-        return is_numeric($price) && $price > 0 ? number_format($price, 2, ',', '.') : null;
+        return is_numeric($price) && $price > 0 ? (float) $price : null;
     }
 }

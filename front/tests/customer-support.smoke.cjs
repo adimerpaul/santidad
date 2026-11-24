@@ -34,6 +34,15 @@ async function main () {
       const request = route.request()
       const pathname = new URL(request.url()).pathname
       const method = request.method()
+      if (pathname.endsWith('/support/ai/examples')) return route.fulfill({ json: [] })
+      if (pathname.endsWith('/support/ai')) {
+        return route.fulfill({ json: {
+          configured: true, enabled: false, circuit_open: false, models: ['@cf/ibm-granite/granite-4.0-h-micro'],
+          settings: { enabled: false, model: '@cf/ibm-granite/granite-4.0-h-micro', limit: 10000 },
+          requests: 0, prompt_tokens: 0, completion_tokens: 0, neurons: 0, budget: 0, latency_ms: 0,
+          success: 0, errors: 0, invalid: 0, fallback: 0, human: 0, tools: 0, unresolved: 0
+        } })
+      }
       if (pathname.endsWith('/realtime-ticket')) return route.fulfill({ json: { ticket: 'demo-ticket' } })
       if (pathname.endsWith('/branches')) return route.fulfill({ json: [] })
       if (pathname.endsWith('/cases') && method === 'GET') {
@@ -120,7 +129,7 @@ async function main () {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.getByRole('button', { name: 'Volver a conversaciones', exact: true }).click()
     await page.getByRole('textbox', { name: 'Buscar cliente o pedido', exact: true }).fill('EJEMPLO-APP-02')
-    assert.equal(await page.locator('.conversation-item').count(), 1)
+    await page.waitForFunction(() => document.querySelectorAll('.conversation-item').length === 1)
     await page.locator('.conversation-item').click()
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
     if (process.env.SUPPORT_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SUPPORT_SCREENSHOT_DIR, 'atencion-mobile.png'), fullPage: true })
@@ -167,6 +176,25 @@ async function main () {
     await page.locator('.message-row.outgoing').filter({ hasText: 'Respuesta desde el celular' })
       .getByText('Enviado desde WhatsApp Business', { exact: true }).waitFor()
     await page.waitForFunction(() => document.querySelector('.business-avatar img')?.naturalWidth > 0)
+    supportCase.messages.push({
+      id: 6,
+      author: 'bot',
+      at: new Date().toISOString(),
+      text: '*Sucursales de Santidad Divina*\n\n' +
+        '*📍 Central*\nDirección: Calle Principal 120\nHorario habitual: Lunes a sábado · 08:00 a 20:00\n\n' +
+        '*📍 Ex Terminal*\nDirección: Av. del Mercado 260\nHorario habitual: Todos los días · 09:00 a 21:00\n\n' +
+        '*📍 Norte*\nDirección: Av. del Parque 55\nHorario de hoy: 08:30–19:00'
+    })
+    await page.evaluate(() => window.fixtureSocket.emit('support_messages', [1]))
+    const directory = page.locator('.bot-bubble').filter({ hasText: 'Sucursales de Santidad Divina' })
+    await directory.getByText('📍 Ex Terminal', { exact: true }).waitFor()
+    assert.equal(await directory.locator('p strong').count(), 4)
+    if (process.env.SUPPORT_SCREENSHOT_DIR) {
+      // A tall viewport leaves room for the entire message inside the scrolling chat.
+      await page.setViewportSize({ width: 390, height: 1300 })
+      await directory.screenshot({ path: path.join(process.env.SUPPORT_SCREENSHOT_DIR, 'directorio-sucursales.png') })
+      await page.setViewportSize({ width: 1440, height: 1000 })
+    }
     await page.getByRole('textbox', { name: 'Escribir respuesta', exact: true }).fill('Borrador antes de navegar')
     await page.getByText('Ir a otra página', { exact: true }).click()
     const leaveDialog = page.getByRole('dialog').filter({ hasText: 'Hay borradores pendientes' })
@@ -178,6 +206,11 @@ async function main () {
     await page.getByRole('heading', { name: 'Otra página' }).waitFor()
     await page.evaluate(() => window.fixtureSignInAsAdmin())
     await page.getByText('Abrir Atención al cliente', { exact: true }).click()
+    await page.getByRole('button', { name: 'Control de IA', exact: true }).click()
+    const aiPanel = page.getByRole('dialog').filter({ hasText: 'Inteligencia artificial de WhatsApp' })
+    await aiPanel.getByText('IA en pausa', { exact: true }).waitFor()
+    await aiPanel.getByRole('button', { name: 'Cerrar', exact: true }).click()
+    await aiPanel.waitFor({ state: 'hidden' })
     await page.locator('.conversation-item').filter({ hasText: 'Cliente web' }).click()
     const deleteButton = page.getByRole('button', { name: 'Eliminar chat', exact: true })
     await deleteButton.click()

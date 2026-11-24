@@ -6,6 +6,8 @@
         <div><h1>Atención al cliente</h1><p>Un WhatsApp para todas las sucursales. Cada consulta, con su equipo.</p></div>
       </div>
       <div v-if="!demo" class="row q-gutter-sm">
+        <q-btn v-if="isAdmin || store.user?.agencia_id" flat no-caps color="teal-8" :icon="isAdmin ? 'smart_toy' : 'edit_note'"
+               :label="isAdmin ? 'Control de IA' : 'Sugerir ejemplo'" @click="aiPanelOpen = true" />
         <q-btn outline no-caps color="teal-8" icon="visibility" label="Probar demostración" @click="startDemo" />
         <q-btn unelevated no-caps color="teal-8" icon="add" label="Nuevo caso" :disable="!store.user?.id" @click="openCreate" />
       </div>
@@ -87,7 +89,15 @@
                 <q-icon v-else :name="avatarIcons[message.author] || 'person_outline'" />
               </q-avatar>
               <div class="message-bubble" :class="{ 'bot-bubble': message.author === 'bot', 'note-bubble': message.author === 'note' }">
-                <strong>{{ authors[message.author] }}</strong><p>{{ message.text }}</p><small>{{ time(message.at) }}{{ messageStatus(message) }}</small>
+                <strong>{{ authors[message.author] }}</strong>
+                <p v-if="message.author === 'bot'">
+                  <template v-for="(part, index) in botTextParts(message.text)" :key="index">
+                    <strong v-if="index % 2">{{ part.slice(1, -1) }}</strong>
+                    <template v-else>{{ part }}</template>
+                  </template>
+                </p>
+                <p v-else>{{ message.text }}</p>
+                <small>{{ time(message.at) }}{{ messageStatus(message) }}</small>
               </div>
             </div>
           </template>
@@ -117,6 +127,7 @@
       </section>
     </div>
 
+    <SupportAiPanel v-if="!demo && api && (isAdmin || store.user?.agencia_id)" v-model="aiPanelOpen" :api="api" :admin="isAdmin" />
     <q-dialog v-model="detailsOpen" position="right">
       <q-card v-if="selected" class="support-details">
         <q-card-section class="row items-center justify-between"><h2>Detalles de atención</h2><q-btn flat round dense icon="close" v-close-popup aria-label="Cerrar detalles" /></q-card-section>
@@ -161,6 +172,7 @@ import { useQuasar } from 'quasar'
 import { onBeforeRouteLeave } from 'vue-router'
 import { useCounterStore } from 'stores/example-store'
 import { createDemoConversations, quickReplies } from 'src/features/customer-support/demo'
+import SupportAiPanel from 'src/features/customer-support/SupportAiPanel.vue'
 
 const store = useCounterStore()
 const $q = useQuasar()
@@ -183,6 +195,7 @@ const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
 const createOpen = ref(false)
+const aiPanelOpen = ref(false)
 const createKind = ref('order')
 const orderNumber = ref('')
 const customerName = ref('')
@@ -227,6 +240,10 @@ const whatsappStates = {
   failed: 'WhatsApp rechazó el envío',
   unknown: 'Envío sin confirmar. Verifica antes de repetir.'
 }
+function botTextParts (text) {
+  return text.split(/(^\*[^*\n]+\*$)/m)
+}
+
 function messageStatus (message) {
   if (message.whatsapp_state && whatsappStates[message.whatsapp_state]) return ' · ' + whatsappStates[message.whatsapp_state]
   if (message.author === 'agent') return demo.value ? ' · Simulado' : ' · Guardado en Santidad'
@@ -247,7 +264,7 @@ const assistantIndicator = computed(() => {
   if (demo.value || selected.value?.status === 'resolved' || selected.value?.source !== 'whatsapp') return ''
   const indicators = {
     automatic: 'Atención automática',
-    ai: 'Interpretación con IA',
+    ai: 'Asistencia con IA',
     waiting: 'Esperando al cliente',
     human: 'Atención humana',
     interpretation_error: 'Error de interpretación'
@@ -566,6 +583,7 @@ function insertReply (text) {
   if (!canCompose.value || composeKind.value !== 'reply') return
   draft.value = `${draft.value}${draft.value ? '\n' : ''}${text}`.slice(0, 2000)
 }
+
 function submit () {
   if (!canCompose.value || !draft.value.trim()) return
   const id = selectedId.value
@@ -781,6 +799,7 @@ h3 { font-size: 15px; line-height: 1.4; font-weight: 600; }
 .outgoing .note-bubble { background: #fff5d9; border-color: #f1e4bf; }
 .message-bubble strong { font-size: 12px; color: #3d655e; }
 .message-bubble p { font-size: 16px; line-height: 1.5; white-space: pre-wrap; margin: 4px 0; }
+.bot-bubble p strong { font-size: inherit; color: #282b55; }
 .message-bubble small { display: block; text-align: right; font-size: 12px; color: #526778; }
 .system-message { text-align: center; font-size: 11px; color: #788996; margin: 18px 0; }
 .composer { padding: 14px 16px; border-top: 1px solid #e4ebef; }

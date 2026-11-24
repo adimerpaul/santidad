@@ -5,11 +5,14 @@ namespace App\Services;
 use App\Models\Agencia;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Str;
 
 class WhatsAppBranchDirectory
 {
     public const ZONE = 'America/La_Paz';
+    private const DIRECTORY_MESSAGE_LENGTH = 3500;
     private const DAYS = ['lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'domingo'];
+    private ?Collection $activeBranches = null;
 
     public function __construct(private WhatsAppIntentDetector $language)
     {
@@ -17,7 +20,7 @@ class WhatsAppBranchDirectory
 
     public function active(): Collection
     {
-        return Agencia::where('status', 'ACTIVO')->orderBy('nombre')->orderBy('id')->get();
+        return $this->activeBranches ??= Agencia::where('status', 'ACTIVO')->orderBy('nombre')->orderBy('id')->get();
     }
 
     public function match(string $message, Collection $branches, bool $allowFuzzy = true): Collection
@@ -26,7 +29,7 @@ class WhatsAppBranchDirectory
         $words = preg_split('/\s+/', $text);
         $exact = $branches->filter(function (Agencia $branch) use ($text) {
             foreach ($this->aliases($branch) as $alias) {
-                if (str_contains(" $text ", " $alias ")) {
+                if (str_contains(" $text ", " $alias ") || (str_contains($alias, ' ') && str_contains(" $text ", ' ' . str_replace(' ', '', $alias) . ' '))) {
                     return true;
                 }
             }
@@ -56,11 +59,12 @@ class WhatsAppBranchDirectory
     private function aliases(Agencia $branch): array
     {
         $name = str_replace('.', ' ', $this->language->normalize($branch->nombre));
+        $commonNames = preg_match('/\bcasa matriz\b/', $name) ? ['central'] : [];
         $name = trim(preg_replace('/\b(farmacias?|suc|sucursal|agencia|la|del|de)\b/', ' ', $name));
         $name = trim(preg_replace('/\s+/', ' ', $name));
 
-        return array_unique(array_filter([$name, $this->language->normalize((string) $branch->sucursal), ...explode(' ', $name)],
-            fn ($alias) => strlen($alias) >= 3 && !in_array($alias, ['terminal', 'casa', 'matriz', 'central'], true) || $alias === $name && strlen($alias) >= 3));
+        return array_unique(array_merge($commonNames, array_filter([$name, $this->language->normalize((string) $branch->sucursal), ...explode(' ', $name)],
+            fn ($alias) => strlen($alias) >= 3 && !in_array($alias, ['terminal', 'casa', 'matriz', 'central'], true) || $alias === $name && strlen($alias) >= 3)));
     }
 
     public function withoutBranch(string $message, Agencia $branch): string
@@ -125,7 +129,7 @@ class WhatsAppBranchDirectory
     {
         $lines = ["*$branch->nombre*"];
         if ($schedule) {
-            $text = implode(' · ', array_filter([trim((string) $branch->atencion), trim((string) $branch->horario)]));
+            $text = $this->reportedSchedule($branch);
             if ($text) {
                 $lines[] = 'Horario informado: ' . $text;
             } elseif ($this->scheduled($branch, CarbonImmutable::now(self::ZONE)) !== null) {
@@ -158,6 +162,54 @@ class WhatsAppBranchDirectory
         }
 
         return implode("\n", $lines);
+    }
+
+    public function directoryMessages(Collection $branches, CarbonImmutable $date, ?string $checkTime = null): array
+    {
+        $heading = '*Sucursales de Santidad Divina*';
+        $messages = [];
+        $message = $heading;
+
+        foreach ($branches as $branch) {
+            $name = Str::squish(str_replace('*', '', $branch->nombre));
+            $address = Str::squish((string) $branch->direccion) ?: 'Por confirmar';
+            $windows = $this->scheduled($branch, $date);
+            if ($windows === null) {
+                $hours = 'Horario habitual: ' . ($this->reportedSchedule($branch) ?: 'Por confirmar');
+            } else {
+                $ranges = array_map(fn ($window) => implode('–', $window), $windows);
+                $label = $date->isToday() ? 'de hoy' : 'del ' . $date->format('d/m/Y');
+                $hours = "Horario $label: " . ($ranges ? implode(' · ', $ranges) : 'Sin atención programada');
+                if ($checkTime !== null && $windows) {
+                    $hours .= $this->isWithinHours($windows, $checkTime)
+                        ? "\nEn horario a las $checkTime"
+                        : "\nFuera de horario a las $checkTime";
+                }
+            }
+
+            $entry = "\n\n*📍 $name*\nDirección: $address\n$hours";
+            if (mb_strlen($message . $entry) > self::DIRECTORY_MESSAGE_LENGTH) {
+                $messages[] = $message;
+                $message = '*Sucursales de Santidad Divina · continuación*';
+            }
+            $message .= $entry;
+        }
+
+        $messages[] = $message;
+
+        return $messages;
+    }
+
+    public function isWithinHours(array $windows, string $time): bool
+    {
+        return collect($windows)->contains(fn ($window) => $time >= $window[0] && $time < $window[1]);
+    }
+
+    private function reportedSchedule(Agencia $branch): string
+    {
+        $parts = [Str::squish((string) $branch->atencion), Str::squish((string) $branch->horario)];
+
+        return implode(' · ', array_unique(array_filter($parts)));
     }
 
     public function scheduled(Agencia $branch, CarbonImmutable $date): ?array
