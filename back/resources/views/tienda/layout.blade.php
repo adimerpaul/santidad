@@ -173,7 +173,7 @@
     </div>
     <select aria-label="Sucursal de recojo" data-pickup hidden>
       @foreach(app(T::class)->sucursales() as $s)
-        <option value="{{ $s->id }}" data-wa="{{ $s->whatsapp }}" data-name="{{ $s->nombre }}">{{ $s->nombre }}</option>
+        <option value="{{ $s->id }}" data-wa="{{ $s->whatsapp }}" data-name="{{ $s->nombreOriginal ?? $s->nombre }}" data-display="{{ $s->nombre }}" data-addr="{{ $s->direccion }}">{{ $s->nombre }}</option>
       @endforeach
     </select>
     <p data-cart-stock-warning role="status" hidden style="margin:0;font-size:14px;color:var(--color-accent-2-700)"></p>

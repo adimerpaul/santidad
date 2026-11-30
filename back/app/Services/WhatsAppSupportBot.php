@@ -71,10 +71,21 @@ class WhatsAppSupportBot
                 }
                 [$step, $replies] = $this->composer->compose($case, $inbound->text, $choice, $plan, $tone);
                 // Reservar antes de la red impide reenvíos tras un timeout o caída del proceso.
+                $hasPayloadCol = SupportMessage::hasPayloadColumn();
+                $storedImage = $plan['product_image_name'] ?? ($plan['product_image'] ?? null);
                 $messages = [];
-                foreach ($replies as $reply) {
-                    $message = $case->messages()->create(['author' => 'bot', 'text' => $reply[0], 'whatsapp_state' => 'unknown']);
-                    $messages[] = [$message->id, $reply[0], $reply[1] ?? null];
+                foreach ($replies as $idx => $reply) {
+                    $interactive = $reply[1] ?? null;
+                    $msgImage = $idx === 0 ? $storedImage : null;
+                    $attrs = ['author' => 'bot', 'text' => $reply[0], 'whatsapp_state' => 'unknown'];
+                    if ($hasPayloadCol && ($msgImage !== null || $interactive !== null)) {
+                        $attrs['payload'] = array_filter([
+                            'image' => $msgImage,
+                            'interactive' => $interactive,
+                        ], fn ($v) => $v !== null);
+                    }
+                    $message = $case->messages()->create($attrs);
+                    $messages[] = [$message->id, $reply[0], $interactive];
                 }
 
                 return compact('case', 'plan', 'step', 'messages', 'ai');

@@ -20,10 +20,155 @@ class WhatsAppBranchDirectory
 
     public function active(): Collection
     {
-        $load = fn () => Agencia::where('status', 'ACTIVO')->orderBy('nombre')->orderBy('id')->get();
+        $load = fn () => self::sortBranches(Agencia::where('status', 'ACTIVO')->orderBy('id')->get());
         return $this->activeBranches ??= app()->environment('testing')
             ? $load()
-            : \Illuminate\Support\Facades\Cache::remember('whatsapp-public-branches', 60, $load);
+            : \Illuminate\Support\Facades\Cache::remember('whatsapp-public-branches-v2', 60, $load);
+    }
+
+    public static function sortBranches(Collection $branches): Collection
+    {
+        return $branches->sortBy(fn ($branch) => self::sortKey(
+            (string) ($branch->nombre ?? ''),
+            (int) ($branch->id ?? 0)
+        ))->values();
+    }
+
+    public static function sortKey(string $rawName, int $id = 0): string
+    {
+        $title = mb_strtoupper(self::friendlyTitleFromStrings($rawName, null, 40), 'UTF-8');
+
+        if (preg_match('/^SANTIDAD\s+DIVINA\s+(\d+)$/u', $title, $m)) {
+            return sprintf('10-%04d-%06d', (int) $m[1], $id);
+        }
+        if (str_starts_with($title, 'FARMACIA POTOSI')) {
+            return sprintf('20-0001-%06d', $id);
+        }
+        if (preg_match('/^SANTIDAD\s+DIVINA\s+(I|II|III|IV|V|VI|VII|VIII|IX|X)$/u', $title, $m)) {
+            $romans = ['I' => 1, 'II' => 2, 'III' => 3, 'IV' => 4, 'V' => 5, 'VI' => 6, 'VII' => 7, 'VIII' => 8, 'IX' => 9, 'X' => 10];
+            return sprintf('30-%04d-%06d', $romans[$m[1]] ?? 99, $id);
+        }
+
+        return sprintf('90-%06d-%s', $id, $title);
+    }
+
+    public static function friendlyTitle(Agencia $branch, int $maxLength = 24): string
+    {
+        return self::friendlyTitleFromStrings((string) $branch->nombre, $branch->direccion, $maxLength);
+    }
+
+    public static function proseName(Agencia $branch): string
+    {
+        $clean = trim(preg_replace('/\s+/u', ' ', (string) $branch->nombre));
+        if (preg_match('/^(?:FCIA\.?|FARMACIA)?[\s-]*SANTIDAD[\s-]*DIVINA[\s-]*(?:S\.?R\.?L\.?)?\s*(\d+)\b/iu', $clean, $m)) {
+            return 'SANTIDAD DIVINA ' . $m[1];
+        }
+
+        return $clean;
+    }
+
+    public static function friendlyTitleFromStrings(string $rawName, ?string $rawAddress = null, int $maxLength = 24): string
+    {
+        $clean = trim(preg_replace('/\s+/u', ' ', $rawName));
+        if ($clean === '') {
+            return 'Sucursal';
+        }
+
+        $withoutParens = trim((string) preg_replace('/\s*\([^)]*\)/u', '', $clean));
+        $base = $withoutParens !== '' ? $withoutParens : $clean;
+
+        if (preg_match('/^(?:FCIA\.?|FARMACIA)?[\s-]*SANTIDAD[\s-]*DIVINA[\s-]*(?:S\.?R\.?L\.?)?\s*(\d+)\b/iu', $base, $m)) {
+            return self::truncateWords('SANTIDAD DIVINA ' . $m[1], $maxLength);
+        }
+
+        if (preg_match('/^(?:FCIA\.?|FARMACIA)?[\s-]*SANTIDAD[\s-]*DIVINA\s+(I|II|III|IV|V|VI|VII|VIII|IX|X)\b/iu', $base, $m)) {
+            return self::truncateWords('SANTIDAD DIVINA ' . mb_strtoupper($m[1], 'UTF-8'), $maxLength);
+        }
+
+        $readable = trim((string) preg_replace('/\b(?:FCIA\.?|S\.?R\.?L\.?)\b/iu', '', $base));
+        $readable = trim((string) preg_replace('/\s+/u', ' ', $readable), " \t\n\r\0\x0B-·.");
+
+        return self::truncateWords($readable !== '' ? $readable : $base, $maxLength);
+    }
+
+    public static function compactAddress(?string $rawAddress, string $prefix = '📍 ', int $maxLength = 72): string
+    {
+        $addr = trim(preg_replace('/\s+/u', ' ', (string) $rawAddress));
+        if ($addr === '') {
+            return mb_substr($prefix . 'Dirección por confirmar', 0, $maxLength);
+        }
+
+        $addr = preg_replace('/\bN(?:ro\.?|°|º)\s*/iu', 'Nº ', $addr);
+        $addr = trim(preg_replace('/\s+/u', ' ', (string) $addr));
+        $candidate = $prefix . $addr;
+        if (mb_strlen($candidate) <= $maxLength) {
+            return $candidate;
+        }
+
+        $shortened = preg_replace(
+            ['/\bAvenida\b/iu', '/\bCalle\b/iu', '/\besquina\b/iu', '/\bentre\b/iu', '/\bNº\s+/u'],
+            ['Av.', 'C.', 'esq.', 'e/', 'Nº'],
+            $addr
+        );
+        $shortened = trim(preg_replace('/\s+/u', ' ', (string) $shortened));
+        if (mb_strlen($prefix . $shortened) <= $maxLength) {
+            return $prefix . $shortened;
+        }
+
+        return self::truncateWords($prefix . $shortened, $maxLength);
+    }
+
+    public static function menuRow(Agencia $branch, string $addressPrefix = '📍 '): array
+    {
+        return [
+            'id' => "support:branch:{$branch->id}",
+            'title' => self::friendlyTitle($branch, 24),
+            'description' => self::compactAddress($branch->direccion, $addressPrefix, 72),
+        ];
+    }
+
+    private static function extractMainStreet(?string $rawAddress): string
+    {
+        $addr = trim((string) $rawAddress);
+        if ($addr === '') {
+            return '';
+        }
+        $beforeNumber = preg_split('/\b(?:N(?:ro\.?|°|º)|entre|esq\.?|esquina|#|\d)/iu', $addr, 2)[0] ?? '';
+        $beforeNumber = preg_replace('/^\s*(?:Av\.?|Avenida|Calle|C\.|Pasaje|Pje\.?)\s+/iu', '', trim($beforeNumber));
+        $clean = trim(preg_replace('/[^\p{L}\s-]+/u', ' ', (string) $beforeNumber));
+        $clean = trim(preg_replace('/\s+/u', ' ', $clean));
+
+        return $clean !== '' ? self::titleSpanish($clean) : '';
+    }
+
+    private static function titleSpanish(string $value): string
+    {
+        $lower = mb_convert_case(mb_strtolower($value, 'UTF-8'), MB_CASE_TITLE, 'UTF-8');
+        $smallWords = ['De', 'Del', 'La', 'Las', 'Los', 'El', 'Y', 'E', 'En', 'Al'];
+        $parts = explode(' ', $lower);
+        foreach ($parts as $i => $word) {
+            if ($i > 0 && in_array($word, $smallWords, true)) {
+                $parts[$i] = mb_strtolower($word, 'UTF-8');
+            } elseif (preg_match('/^(I|Ii|Iii|Iv|V)$/u', $word)) {
+                $parts[$i] = mb_strtoupper($word, 'UTF-8');
+            }
+        }
+
+        return implode(' ', $parts);
+    }
+
+    private static function truncateWords(string $text, int $maxLength): string
+    {
+        if (mb_strlen($text) <= $maxLength) {
+            return $text;
+        }
+        $slice = mb_substr($text, 0, $maxLength - 1);
+        $lastSpace = mb_strrpos($slice, ' ');
+        if ($lastSpace !== false && $lastSpace >= (int) ($maxLength * 0.55)) {
+            $slice = rtrim(mb_substr($slice, 0, $lastSpace), ' ·-.,');
+        }
+
+        return $slice . '…';
     }
 
     public function match(string $message, Collection $branches, bool $allowFuzzy = true): Collection
@@ -78,7 +223,23 @@ class WhatsAppBranchDirectory
 
         $name = str_replace('.', ' ', $this->language->normalize($branch->nombre));
         $commonNames = preg_match('/\bcasa matriz\b/', $name) ? ['central', 'casa matriz'] : [];
-        $name = trim(preg_replace('/\b(farmacias?|suc|sucursal|agencia|la|del|de)\b/', ' ', $name));
+        if (preg_match('/\bs\s*r\s*l\s*(\d+)\b/', $name, $numMatch)) {
+            $num = $numMatch[1];
+            $commonNames[] = "sucursal $num";
+            $commonNames[] = "suc $num";
+            if ($num === '1') {
+                $commonNames[] = 'central';
+            }
+            $street = $this->language->normalize(self::extractMainStreet($branch->direccion));
+            if ($street !== '' && strlen($street) >= 4) {
+                $commonNames[] = $street;
+                $firstWord = explode(' ', $street)[0] ?? '';
+                if (strlen($firstWord) >= 4) {
+                    $commonNames[] = $firstWord;
+                }
+            }
+        }
+        $name = trim(preg_replace('/\b(farmacias?|fcia|srl|suc|sucursal|agencia|la|del|de)\b/', ' ', $name));
         $name = trim(preg_replace('/\s+/', ' ', $name));
 
         $genericWords = ['terminal', 'casa', 'matriz', 'central', 'santidad', 'divina', 'parque', 'union', 'mercado', 'iii', 'iv'];

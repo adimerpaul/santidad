@@ -65,6 +65,7 @@ class SupportCaseTest extends TestCase
             '2026_11_20_000002_add_whatsapp_assistant_configuration.php',
             '2026_11_24_000001_create_whatsapp_ai_control_tables.php',
             '2026_11_24_000002_create_whatsapp_ai_events.php',
+            '2026_11_30_000001_add_payload_to_support_messages.php',
         ] as $file) {
             (require database_path('migrations/' . $file))->up();
         }
@@ -1319,8 +1320,8 @@ class SupportCaseTest extends TestCase
         $interactive = $availRes->json('replies.0.interactive');
         $this->assertStringContainsString('Antigripal LCH Día y Noche', $availText);
         $this->assertStringNotContainsString('Bs', $availText);
-        $this->assertSame('button', $interactive['type']);
-        $this->assertCount(2, $interactive['action']['buttons']);
+        $this->assertSame('list', $interactive['type']);
+        $this->assertCount(2, $interactive['action']['sections'][0]['rows']);
 
         // 2b. Even if the LLM guesses a branch in tool_calls when the customer did not name one, toolkit must preserve interactive branch selection
         $hallucinatedBranchTk = app(\App\Services\WhatsAppAiToolkit::class)->run(
@@ -1372,10 +1373,19 @@ class SupportCaseTest extends TestCase
             ->assertOk()
             ->assertJsonPath('replies.0.image', 'https://santidad.example/images/labial.jpg');
 
-        // 2. WhatsApp Cloud API attaches image header on interactive buttons
+        // 2. WhatsApp Cloud API sends product image followed by interactive list showing full branch addresses, and persists both in support_messages for inbox UI
         $this->postWhatsAppText('wamid.img.btn', '¿Tienen protector labial?')->assertOk();
+        Http::assertSent(fn ($req) => $req['type'] === 'image'
+            && ($req['image']['link'] ?? null) === 'https://santidad.example/images/labial.jpg');
         Http::assertSent(fn ($req) => $req['type'] === 'interactive'
-            && ($req['interactive']['header']['image']['link'] ?? null) === 'https://santidad.example/images/labial.jpg');
+            && ($req['interactive']['type'] ?? null) === 'list'
+            && ($req['interactive']['action']['button'] ?? null) === 'Elegir sucursal');
+        $imgCaseId = SupportCase::latest('id')->value('id');
+        $caseShow = $this->getJson("/api/support/cases/{$imgCaseId}")->assertOk();
+        $botMsg = collect($caseShow->json('messages'))->firstWhere('author', 'bot');
+        $this->assertSame('https://santidad.example/images/labial.jpg', $botMsg['image']);
+        $this->assertSame('list', $botMsg['interactive']['type']);
+        $this->assertSame('Elegir sucursal', $botMsg['interactive']['action']['button']);
 
         // 3. Direct single-branch product reply sends WhatsApp image message with caption
         $this->postWhatsAppText('wamid.img.direct', '¿Tienen protector labial en Central?')->assertOk();
@@ -2066,6 +2076,7 @@ class SupportCaseTest extends TestCase
     public function test_unified_whatsapp_orders_branch_consultations_and_admin_only_general_inbox(): void
     {
         $this->enableBot();
+        config(['services.whatsapp_webhook.central_number' => '59172319869']);
         Schema::table('products', function (Blueprint $table) {
             $table->integer('cantidadSucursal2')->nullable();
         });
@@ -2261,6 +2272,41 @@ class SupportCaseTest extends TestCase
         $this->assertSame('59172319869', $appCfg->json('whatsapp_central'));
         $this->assertSame('59172319869', $appCfg->json('sucursales.0.whatsapp'));
         $this->assertStringStartsWith('https://wa.me/59172319869?text=', (string) $appCfg->json('sucursales.0.whatsapp_consulta_url'));
+
+        // 7. Nombres reales de producción ordenados exactamente como pidió el negocio y con dirección completa (<=72 chars)
+        $shuffledInput = collect([
+            [4, 'SANTIDAD DIVINA I (EX TERMINAL)', 'Rodriguez Nº 15 entre Brasil y Tejerina'],
+            [6, 'FARMACIA POTOSI (MERCADO BOLIVAR)', 'Adolfo Mier Nº 445 entre Tejerina y Tarapaca'],
+            [7, 'SANTIDAD DIVINA IV (CASCO)', 'Av. Circunvalación Nº 15 entre Franz Tamayo y Benjamin Guzman'],
+            [2, 'FCIA SANTIDAD-DIVINA S.R.L. 2', 'San Felipe Nº 500 esq. Pisagua'],
+            [5, 'SANTIDAD DIVINA II (PARQUE DE LA UNION)', 'Rodriguez Nº 526 entre 6 de Octubre y La Paz'],
+            [1, 'FCIA SANTIDAD-DIVINA S.R.L. 1', 'Velazco Galvarro Nº 2268 entre Santa Barbara y Arce'],
+            [3, 'SANTIDAD DIVINA III (MERCADO YOUNG)', 'Av. España entre Dehene y Acha'],
+        ])->map(function (array $row) {
+            $a = new \App\Models\Agencia(['nombre' => $row[1], 'direccion' => $row[2]]);
+            $a->id = $row[0];
+            return $a;
+        });
+
+        $sortedRows = \App\Services\WhatsAppBranchDirectory::sortBranches($shuffledInput)
+            ->map(fn (\App\Models\Agencia $a) => \App\Services\WhatsAppBranchDirectory::menuRow($a, '✅ 📍 '))
+            ->all();
+
+        $this->assertSame([
+            'SANTIDAD DIVINA 1',
+            'SANTIDAD DIVINA 2',
+            'FARMACIA POTOSI',
+            'SANTIDAD DIVINA I',
+            'SANTIDAD DIVINA II',
+            'SANTIDAD DIVINA III',
+            'SANTIDAD DIVINA IV',
+        ], array_column($sortedRows, 'title'));
+
+        foreach ($sortedRows as $row) {
+            $this->assertLessThanOrEqual(24, mb_strlen($row['title']));
+            $this->assertLessThanOrEqual(72, mb_strlen($row['description']));
+            $this->assertStringStartsWith('✅ 📍 ', $row['description']);
+        }
     }
 
     private function lastBotText(): string

@@ -30,7 +30,7 @@ class SupportCaseController extends Controller
         ]);
 
         $query = SupportCase::visibleTo($request->user())
-            ->with(['agencia:id,nombre', 'order:id,order_number,total', 'lastMessage']);
+            ->with(['agencia:id,nombre,direccion', 'order:id,order_number,total', 'lastMessage']);
         if (isset($data['branch']) && $this->isAdmin($request)) {
             $query->where('agencia_id', $data['branch'] ?: null);
         }
@@ -53,7 +53,14 @@ class SupportCaseController extends Controller
     {
         abort_unless($this->isAdmin($request), 403);
 
-        return Agencia::where('status', 'ACTIVO')->orderBy('nombre')->get(['id', 'nombre']);
+        return \App\Services\WhatsAppBranchDirectory::sortBranches(
+            Agencia::where('status', 'ACTIVO')->orderBy('id')->get(['id', 'nombre', 'direccion'])
+        )->map(fn (Agencia $a) => [
+            'id' => $a->id,
+            'nombre' => $a->nombre,
+            'etiqueta' => \App\Services\WhatsAppBranchDirectory::friendlyTitle($a, 34),
+            'direccion' => $a->direccion,
+        ]);
     }
 
     public function store(Request $request)
@@ -98,7 +105,7 @@ class SupportCaseController extends Controller
     {
         $data = $request->validate(['before' => 'nullable|integer|min:1']);
         $case = SupportCase::visibleTo($request->user())
-            ->with(['agencia:id,nombre', 'order.items', 'lastMessage'])->findOrFail($id);
+            ->with(['agencia:id,nombre,direccion', 'order.items', 'lastMessage'])->findOrFail($id);
         $messages = $case->messages()->when(isset($data['before']), fn ($query) => $query->where('id', '<', $data['before']))
             ->orderByDesc('id')->limit(51)->get();
         $more = $messages->count() > 50;
@@ -300,12 +307,15 @@ class SupportCaseController extends Controller
     private function present(SupportCase $case): array
     {
         $order = $case->order;
+        $agencia = $case->agencia;
         return [
             'id' => $case->id,
             'name' => $case->customer_name,
             'initials' => $this->initials($case->customer_name),
             'branch_id' => $case->agencia_id,
-            'branch' => $case->agencia?->nombre ?? 'Sin asignar',
+            'branch' => $agencia?->nombre ?? 'Sin asignar',
+            'branch_label' => $agencia ? \App\Services\WhatsAppBranchDirectory::friendlyTitle($agencia, 32) : 'Sin asignar',
+            'branch_address' => $agencia?->direccion,
             'source' => $case->source,
             'status' => $case->status,
             'mode' => $case->mode,
@@ -345,6 +355,8 @@ class SupportCaseController extends Controller
             $operator = $message->relationLoaded('operator') ? $message->operator : null;
         }
 
+        $payload = is_array($message->payload ?? null) ? $message->payload : [];
+
         return [
             'id' => $message->id,
             'author' => $message->author,
@@ -352,6 +364,8 @@ class SupportCaseController extends Controller
             'text' => $message->text,
             'at' => $message->created_at->toISOString(),
             'whatsapp_state' => $message->whatsapp_state,
+            'image' => $payload['image'] ?? null,
+            'interactive' => $payload['interactive'] ?? null,
         ];
     }
 }

@@ -49,6 +49,7 @@ class TiendaWebService
         $agencia->whatsapp_turno_2 = null;
         $agencia->setAttribute('whatsapp_central', $central);
         $agencia->setAttribute('whatsapp_consulta_url', self::branchConsultationUrl((string) $agencia->nombre));
+        $agencia->setAttribute('nombre_legible', WhatsAppBranchDirectory::friendlyTitleFromStrings((string) $agencia->nombre, $agencia->direccion, 34));
 
         return $agencia;
     }
@@ -66,9 +67,14 @@ class TiendaWebService
 
         $central = self::centralWhatsApp();
 
-        return collect($agencias)->map(function (array $a) use ($central) {
+        $sorted = collect($agencias)
+            ->sortBy(fn (array $a) => WhatsAppBranchDirectory::sortKey((string) ($a['nombre'] ?? ''), (int) ($a['id'] ?? 0)))
+            ->values();
+
+        return $sorted->map(function (array $a) use ($central) {
             $rawNombre = trim((string) ($a['nombre'] ?? ''));
-            $nombre = $this->titulo($rawNombre);
+            $direccion = trim((string) ($a['direccion'] ?? '')) ?: 'Oruro';
+            $nombreLegible = WhatsAppBranchDirectory::friendlyTitleFromStrings($rawNombre, $direccion, 34);
             $horas  = $this->parseHorario($a['horario'] ?? '');
             $abierto = $this->estaAbierta($horas);
             $lat = is_numeric($a['latitud'] ?? null) ? (float) $a['latitud'] : null;
@@ -77,13 +83,14 @@ class TiendaWebService
 
             return (object) [
                 'id'        => (int) $a['id'],
-                'nombre'    => $nombre,
-                'corto'     => $this->nombreCorto($nombre),
-                'direccion' => $a['direccion'] ?: 'Oruro',
+                'nombre'    => $nombreLegible,
+                'nombreOriginal' => $rawNombre !== '' ? $rawNombre : $nombreLegible,
+                'corto'     => WhatsAppBranchDirectory::friendlyTitleFromStrings($rawNombre, $direccion, 24),
+                'direccion' => $direccion,
                 'telefono'  => $tel,
                 'telHref'   => $tel !== '' ? 'tel:+5912' . preg_replace('/\D/', '', $tel) : null,
                 'whatsapp'  => $central,
-                'whatsappHref' => self::branchConsultationUrl($rawNombre !== '' ? $rawNombre : $nombre),
+                'whatsappHref' => self::branchConsultationUrl($rawNombre !== '' ? $rawNombre : $nombreLegible),
                 'whatsappTurno2Href' => null,
                 'horario'   => trim(($a['horario'] ?? '') . (!empty($a['atencion']) ? ' · ' . $a['atencion'] : '')),
                 'h24'       => $horas['h24'],

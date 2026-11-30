@@ -29,10 +29,9 @@ class AppMovilController extends Controller
     {
         return response()->json([
             'categorias'        => Category::orderBy('name')->get(['id', 'name']),
-            'sucursales'        => Agencia::where('status', 'ACTIVO')
-                ->orderBy('id')
-                ->get()
-                ->map(fn (Agencia $agencia) => \App\Services\TiendaWebService::presentPublicAgencia($agencia)),
+            'sucursales'        => \App\Services\WhatsAppBranchDirectory::sortBranches(
+                Agencia::where('status', 'ACTIVO')->orderBy('id')->get()
+            )->map(fn (Agencia $agencia) => \App\Services\TiendaWebService::presentPublicAgencia($agencia)),
             'whatsapp_central'  => \App\Services\TiendaWebService::centralWhatsApp(),
             'umbral_stock_bajo' => self::UMBRAL_STOCK_BAJO,
         ]);

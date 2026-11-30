@@ -693,8 +693,9 @@ class WhatsAppConversation
             return $this->handoff($memory, 'Solicitud sobre un producto autorizado, pendiente de revisión', null);
         }
         $lines = ['producto' => "*$product->nombre*"];
+        $branchProse = $branch ? WhatsAppBranchDirectory::proseName($branch) : null;
         if ($branch) {
-            $lines['sucursal'] = "Sucursal: $branch->nombre.";
+            $lines['sucursal'] = "Sucursal: {$branchProse}.";
             if (trim((string) $branch->direccion) !== '') {
                 $lines['direccion'] = 'Dirección: ' . trim((string) $branch->direccion) . '.';
             }
@@ -726,7 +727,7 @@ class WhatsAppConversation
             // Natural complete wording when user picked/confirmed a branch for product availability
         }
         if ($isBranchPick && $branch) {
-            $niceLines = ["¡Con gusto! 😊 Te confirmo los datos de *{$product->nombre}* en *{$branch->nombre}*:"];
+            $niceLines = ["¡Con gusto! 😊 Te confirmo los datos de *{$product->nombre}* en *{$branchProse}*:"];
             if (isset($lines['existencias'])) {
                 $friendlyStock = match ($confirmed ?? null) {
                     true => ($quantity ?? 1) > 1
@@ -1023,54 +1024,34 @@ class WhatsAppConversation
 
     public function buildProductBranchInteractive(Product $product, Collection $branchesWithStock, bool $priceRequested): ?array
     {
-        $optionsBranches = $branchesWithStock->isNotEmpty() ? $branchesWithStock : $this->directory->active();
+        $optionsBranches = WhatsAppBranchDirectory::sortBranches(
+            $branchesWithStock->isNotEmpty() ? $branchesWithStock : $this->directory->active()
+        );
         if ($optionsBranches->isEmpty()) {
             return null;
         }
-        if ($optionsBranches->count() <= 3) {
-            $buttons = $optionsBranches->map(fn (Agencia $b) => [
-                'type' => 'reply',
-                'reply' => ['id' => "support:branch:$b->id", 'title' => mb_substr($b->nombre, 0, 20)],
-            ])->all();
-
-            return [
-                'type' => 'button',
-                'body' => ['text' => 'Elige una sucursal para ver disponibilidad' . ($priceRequested ? ', precio' : '') . " y dirección de {$product->nombre}:"],
-                'action' => ['buttons' => $buttons],
-            ];
-        }
+        $hasConfirmedStock = $branchesWithStock->isNotEmpty();
         $rows = $optionsBranches->take(10)->map(function (Agencia $b) use ($branchesWithStock) {
-            $shortTitle = $this->shortBranchTitle($b->nombre);
-            $stockTag = $branchesWithStock->contains('id', $b->id) ? 'Disponible' : 'Consultar';
-            $desc = mb_strlen($b->nombre) > 22
-                ? "{$stockTag} · {$b->nombre} · " . ($b->direccion ?: '')
-                : "{$stockTag} · " . ($b->direccion ?: $b->nombre);
-
-            return [
-                'id' => "support:branch:$b->id",
-                'title' => $shortTitle,
-                'description' => mb_substr(trim($desc, ' ·'), 0, 72),
-            ];
+            $prefix = $branchesWithStock->contains('id', $b->id) ? '✅ 📍 ' : '📍 ';
+            return WhatsAppBranchDirectory::menuRow($b, $prefix);
         })->all();
+
+        $sectionTitle = $hasConfirmedStock ? 'Sucursales con stock' : 'Elegir sucursal';
+        $bodyText = 'Elige una sucursal para ver disponibilidad'
+            . ($priceRequested ? ', precio' : '')
+            . " y dirección de {$product->nombre}:";
 
         return [
             'type' => 'list',
-            'body' => ['text' => "Elige una sucursal para consultar {$product->nombre}."],
-            'action' => ['button' => 'Elegir sucursal', 'sections' => [['title' => 'Sucursales disponibles', 'rows' => $rows]]],
+            'body' => ['text' => mb_substr($bodyText, 0, 1024)],
+            'action' => [
+                'button' => 'Elegir sucursal',
+                'sections' => [[
+                    'title' => $sectionTitle,
+                    'rows' => $rows,
+                ]],
+            ],
         ];
-    }
-
-    private function shortBranchTitle(string $name): string
-    {
-        $clean = trim($name);
-        if (mb_strlen($clean) <= 24) {
-            return $clean;
-        }
-        if (preg_match('/\(([^)]+)\)/u', $clean, $m) && mb_strlen(trim($m[1])) >= 4 && mb_strlen(trim($m[1])) <= 24) {
-            return trim($m[1]);
-        }
-
-        return mb_substr($clean, 0, 24);
     }
 
     private function resolvePharmacistHandoff(Collection $branches, ?int $defaultBranch): array

@@ -76,21 +76,23 @@ class WhatsAppReplyComposer
 
     private function branchList(): array
     {
-        $branches = Agencia::where('status', 'ACTIVO')->orderBy('nombre')->orderBy('id')->get(['id', 'nombre']);
+        $branches = WhatsAppBranchDirectory::sortBranches(
+            Agencia::where('status', 'ACTIVO')->orderBy('id')->get(['id', 'nombre', 'direccion'])
+        );
         if ($branches->isEmpty()) {
             return $this->menu("Por el momento no tenemos sucursales disponibles en el menú.\n\n");
         }
 
-        $options = $branches->map(fn (Agencia $branch) => "$branch->id. $branch->nombre")->implode("\n");
+        $options = $branches->map(function (Agencia $branch) {
+            $title = WhatsAppBranchDirectory::friendlyTitle($branch, 32);
+            $addr = trim((string) $branch->direccion);
+            return "{$branch->id}. {$title}" . ($addr !== '' ? " — 📍 {$addr}" : '');
+        })->implode("\n");
 
         $interactive = null;
         if ($branches->count() <= 10) {
-            $rows = $branches->map(fn (Agencia $branch) => [
-                'id' => "support:branch:$branch->id",
-                'title' => mb_substr("$branch->id. $branch->nombre", 0, 24),
-                'description' => mb_substr($branch->nombre, 0, 72),
-            ])->all();
-            $interactive = $this->listMessage("Elige una sucursal para ver su horario y dirección.\n\nEscribe 0 para volver al menú.", 'Ver sucursales', 'Sucursales', $rows);
+            $rows = $branches->map(fn (Agencia $branch) => WhatsAppBranchDirectory::menuRow($branch, '📍 '))->all();
+            $interactive = $this->listMessage("Elige una sucursal para ver su horario y ubicación.\n\nEscribe 0 para volver al menú.", 'Ver sucursales', 'Nuestras sucursales', $rows);
         }
 
         return ["Elige una sucursal por su número:\n$options\n\nEscribe 0 para volver al menú.", 'branch', $interactive];

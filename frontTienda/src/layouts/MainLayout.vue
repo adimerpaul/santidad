@@ -300,14 +300,29 @@
               <!-- Selección de Sucursal en el carrito -->
               <q-select
                 v-model="selectedSucursal"
-                :options="sucursales.map(s => ({ label: s.nombre, value: s.id }))"
+                :options="sucursales.map(s => ({ label: s.nombre_legible || s.nombre, rawLabel: s.nombre, direccion: s.direccion, value: s.id }))"
                 label="Selecciona la sucursal"
                 filled
                 class="q-mb-md"
                 :disable="!sucursales.length"
                 placeholder="Elige una sucursal"
                 required
-              />
+              >
+                <template v-slot:option="scope">
+                  <q-item v-bind="scope.itemProps">
+                    <q-item-section>
+                      <q-item-label class="text-weight-bold">{{ scope.opt.label }}</q-item-label>
+                      <q-item-label v-if="scope.opt.direccion" caption class="text-blue-grey-7">📍 {{ scope.opt.direccion }}</q-item-label>
+                    </q-item-section>
+                  </q-item>
+                </template>
+                <template v-slot:selected-item="scope">
+                  <div v-if="scope.opt" class="column">
+                    <span class="text-weight-bold">{{ scope.opt.label }}</span>
+                    <span v-if="scope.opt.direccion" class="text-caption text-blue-grey-7">📍 {{ scope.opt.direccion }}</span>
+                  </div>
+                </template>
+              </q-select>
 
           <!-- Botón WhatsApp -->
           <q-btn

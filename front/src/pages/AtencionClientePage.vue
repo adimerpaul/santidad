@@ -83,6 +83,14 @@
             aria-label="Filtrar por sucursal"
           >
             <template #prepend><q-icon name="storefront" size="16px" color="teal-8" /></template>
+            <template #option="scope">
+              <q-item v-bind="scope.itemProps">
+                <q-item-section>
+                  <q-item-label class="text-weight-medium">{{ scope.opt.label }}</q-item-label>
+                  <q-item-label v-if="scope.opt.direccion" caption class="text-blue-grey-6">📍 {{ scope.opt.direccion }}</q-item-label>
+                </q-item-section>
+              </q-item>
+            </template>
           </q-select>
 
           <div class="status-filter-bar" role="tablist" aria-label="Filtrar por estado">
@@ -123,7 +131,7 @@
                 <strong class="chat-name">{{ chat.name }}</strong>
                 <small class="chat-time">{{ time(lastMessage(chat)?.at || chat.at) }}</small>
               </div>
-              <p class="chat-preview">{{ lastMessage(chat)?.text || chat.order?.number || 'Sin mensajes' }}</p>
+              <p class="chat-preview">{{ cleanPreview(lastMessage(chat)?.text) || chat.order?.number || 'Sin mensajes' }}</p>
               <div class="tag-row">
                 <span class="tag-chip" :class="`tag-status-${chat.status}`">
                   <span class="tag-dot" />{{ states[chat.status] }}
@@ -138,7 +146,8 @@
                   Por designar
                 </span>
                 <span v-else-if="isAdmin && chat.branch && chat.branch !== 'Sin asignar'" class="tag-chip tag-branch">
-                  {{ shortBranch(chat.branch) }}
+                  {{ chat.branch_label || shortBranch(chat.branch) }}
+                  <q-tooltip v-if="chat.branch_address">📍 {{ chat.branch_address }}</q-tooltip>
                 </span>
                 <span v-if="chat.mode === 'bot'" class="tag-chip tag-bot">IA</span>
                 <q-badge v-if="chat.unread" rounded color="teal-8" class="q-ml-auto">{{ chat.unread }}</q-badge>
@@ -182,7 +191,8 @@
               </span>
               <span class="tag-chip" :class="!demo && !selected.branch_id ? 'tag-unassigned' : 'tag-branch'">
                 <q-icon :name="!demo && !selected.branch_id ? 'alt_route' : 'storefront'" size="12px" />
-                {{ !demo && !selected.branch_id ? 'Sin sucursal designada' : selected.branch }}
+                {{ !demo && !selected.branch_id ? 'Sin sucursal designada' : (selected.branch_label || selected.branch) }}
+                <q-tooltip v-if="selected.branch_address">📍 {{ selected.branch_address }}</q-tooltip>
               </span>
             </div>
           </div>
@@ -269,7 +279,7 @@
             <q-select
               v-model="assignedBranch"
               :options="branches"
-              option-label="nombre"
+              :option-label="opt => opt.etiqueta || opt.nombre"
               option-value="id"
               emit-value
               map-options
@@ -279,7 +289,16 @@
               bg-color="white"
               class="quick-assign-select"
               label="Designar sucursal"
-            />
+            >
+              <template #option="scope">
+                <q-item v-bind="scope.itemProps">
+                  <q-item-section>
+                    <q-item-label class="text-weight-medium">{{ scope.opt.etiqueta || scope.opt.nombre }}</q-item-label>
+                    <q-item-label v-if="scope.opt.direccion" caption class="text-blue-grey-6">📍 {{ scope.opt.direccion }}</q-item-label>
+                  </q-item-section>
+                </q-item>
+              </template>
+            </q-select>
             <q-btn
               type="submit"
               unelevated
@@ -345,6 +364,20 @@
                   <strong class="author-badge" :class="`author-${message.author}`">{{ authors[message.author] }}</strong>
                   <small>{{ time(message.at) }}{{ messageStatus(message) }}</small>
                 </div>
+                <div
+                  v-if="resolveImageUrl(message.image) && !hiddenImages[message.id]"
+                  class="bubble-image-wrap"
+                  @click="zoomedImage = resolveImageUrl(message.image)"
+                >
+                  <img
+                    :src="resolveImageUrl(message.image)"
+                    alt="Imagen del producto"
+                    class="bubble-image"
+                    loading="lazy"
+                    @error="hiddenImages[message.id] = true"
+                  >
+                  <span class="bubble-zoom-hint"><q-icon name="zoom_in" size="14px" /></span>
+                </div>
                 <p v-if="message.author === 'bot'">
                   <template v-for="(part, index) in botTextParts(message.text)" :key="index">
                     <strong v-if="index % 2">{{ part.slice(1, -1) }}</strong>
@@ -352,6 +385,22 @@
                   </template>
                 </p>
                 <p v-else>{{ message.text }}</p>
+                <details v-if="interactiveOptions(message.interactive).length" class="bubble-interactive" open>
+                  <summary class="interactive-summary">
+                    <q-icon name="list_alt" size="15px" />
+                    <span>{{ message.interactive?.action?.button || 'Opciones enviadas en WhatsApp' }}</span>
+                    <span class="interactive-count">{{ interactiveOptions(message.interactive).length }}</span>
+                  </summary>
+                  <div class="interactive-rows">
+                    <div v-for="opt in interactiveOptions(message.interactive)" :key="opt.id" class="interactive-row">
+                      <q-icon :name="optionIcon(opt.id)" size="16px" class="interactive-row-icon" />
+                      <div class="interactive-row-copy">
+                        <strong>{{ opt.title }}</strong>
+                        <span v-if="opt.description">{{ opt.description }}</span>
+                      </div>
+                    </div>
+                  </div>
+                </details>
               </div>
             </div>
           </template>
@@ -480,14 +529,23 @@
             <q-select
               v-model="assignedBranch"
               :options="branches"
-              option-label="nombre"
+              :option-label="opt => opt.etiqueta || opt.nombre"
               option-value="id"
               emit-value
               map-options
               outlined
               dense
               label="Sucursal de atención"
-            />
+            >
+              <template #option="scope">
+                <q-item v-bind="scope.itemProps">
+                  <q-item-section>
+                    <q-item-label class="text-weight-medium">{{ scope.opt.etiqueta || scope.opt.nombre }}</q-item-label>
+                    <q-item-label v-if="scope.opt.direccion" caption class="text-blue-grey-6">📍 {{ scope.opt.direccion }}</q-item-label>
+                  </q-item-section>
+                </q-item>
+              </template>
+            </q-select>
             <q-btn
               class="q-mt-sm full-width"
               type="submit"
@@ -534,6 +592,13 @@
             <q-btn type="submit" unelevated no-caps color="teal-8" label="Abrir caso" :loading="busy" />
           </q-card-actions>
         </q-form>
+      </q-card>
+    </q-dialog>
+
+    <q-dialog v-model="zoomOpen">
+      <q-card class="zoom-dialog-card">
+        <q-btn flat round dense icon="close" color="grey-9" class="zoom-close-btn" v-close-popup aria-label="Cerrar imagen" />
+        <img v-if="zoomedImage" :src="zoomedImage" alt="Vista ampliada del producto" class="zoom-dialog-img">
       </q-card>
     </q-dialog>
   </q-page>
@@ -583,13 +648,19 @@ const replyAttempts = new Map()
 const composeKind = ref('reply')
 const detailsOpen = ref(false)
 const messageList = ref(null)
+const hiddenImages = ref({})
+const zoomedImage = ref('')
+const zoomOpen = computed({
+  get: () => Boolean(zoomedImage.value),
+  set: val => { if (!val) zoomedImage.value = '' }
+})
 
 const isAdmin = computed(() => String(store.user?.id) === '1')
 const branchName = computed(() => store.user?.agencia?.nombre || 'Sin sucursal asignada')
 const branchFilters = computed(() => [
   { label: 'Todas las sucursales', value: null },
   { label: 'Sin designar (Solo Admin)', value: 0 },
-  ...branches.value.map(branch => ({ label: branch.nombre, value: branch.id }))
+  ...branches.value.map(branch => ({ label: branch.etiqueta || branch.nombre, direccion: branch.direccion, value: branch.id }))
 ])
 
 const statusTabs = [
@@ -635,6 +706,50 @@ function shortBranch (name) {
 
 function botTextParts (text) {
   return String(text || '').split(/(\*[^*\n]+\*)/g)
+}
+
+function cleanPreview (text) {
+  return String(text || '').replace(/\*([^*\n]+)\*/g, '$1').trim()
+}
+
+function resolveImageUrl (image) {
+  if (!image || typeof image !== 'string') return ''
+  if (/^https?:\/\//i.test(image) || image.startsWith('/')) return image
+  const base = api?.defaults?.baseURL || import.meta.env.VITE_API_BACK || window.location.origin
+  try {
+    return new URL('../images/' + encodeURIComponent(image), base).href
+  } catch {
+    return ''
+  }
+}
+
+function optionIcon (id) {
+  if (id === 'support:product:pharmacist') return 'medical_services'
+  if (id === 'support:product:hours' || id === 'support:greet:hours') return 'schedule'
+  if (id === 'support:product:promotions') return 'local_offer'
+  if (id === 'support:greet:products' || String(id).startsWith('support:prod:')) return 'medication'
+  if (id === 'support:greet:complaints') return 'support_agent'
+  if (String(id).startsWith('support:menu:')) return 'menu'
+  return 'storefront'
+}
+
+function interactiveOptions (interactive) {
+  if (!interactive || !interactive.action) return []
+  if (interactive.type === 'button' && Array.isArray(interactive.action.buttons)) {
+    return interactive.action.buttons.map(btn => ({
+      id: btn?.reply?.id || '',
+      title: btn?.reply?.title || '',
+      description: ''
+    })).filter(o => o.id && o.title)
+  }
+  if (interactive.type === 'list' && Array.isArray(interactive.action.sections)) {
+    return interactive.action.sections.flatMap(sec => sec.rows || []).map(row => ({
+      id: row?.id || '',
+      title: row?.title || '',
+      description: row?.description || ''
+    })).filter(o => o.id && o.title)
+  }
+  return []
 }
 
 function messageStatus (message) {
@@ -1624,6 +1739,103 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 }
 .bot-bubble p strong { font-size: inherit; color: #3b0764; }
 .bubble-meta small { font-size: 10.5px; color: #64748b; white-space: nowrap; }
+
+.bubble-image-wrap {
+  position: relative;
+  display: inline-block;
+  margin: 4px 0 6px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid #dcd7f7;
+  background: #ffffff;
+  cursor: zoom-in;
+}
+.bubble-image {
+  display: block;
+  max-width: min(230px, 100%);
+  max-height: 155px;
+  object-fit: contain;
+  background: #ffffff;
+}
+.bubble-zoom-hint {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.65);
+  color: #ffffff;
+}
+
+.bubble-interactive {
+  margin-top: 8px;
+  border: 1px solid #dcd7f7;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.88);
+  overflow: hidden;
+}
+.interactive-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #4c1d95;
+  cursor: pointer;
+  user-select: none;
+  background: #ede9fe80;
+}
+.interactive-count {
+  margin-left: auto;
+  font-size: 10.5px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #ddd6fe;
+  color: #4c1d95;
+}
+.interactive-rows {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.interactive-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid #f1effb;
+}
+.interactive-row-icon { color: #0f766e; margin-top: 2px; flex-shrink: 0; }
+.interactive-row-copy { display: flex; flex-direction: column; min-width: 0; }
+.interactive-row-copy strong { font-size: 12px; font-weight: 700; color: #0f172a; line-height: 1.3; }
+.interactive-row-copy span { font-size: 11.5px; color: #475569; line-height: 1.35; }
+
+.zoom-dialog-card {
+  position: relative;
+  padding: 12px;
+  background: #ffffff;
+  border-radius: 14px;
+  max-width: 92vw;
+  max-height: 90vh;
+}
+.zoom-close-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  background: rgba(255, 255, 255, 0.9);
+  z-index: 2;
+}
+.zoom-dialog-img {
+  display: block;
+  max-width: 86vw;
+  max-height: 82vh;
+  object-fit: contain;
+}
 
 .system-message { text-align: center; margin: 12px 0; }
 .system-message span {

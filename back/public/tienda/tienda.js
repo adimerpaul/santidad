@@ -279,8 +279,11 @@
     }
     $('[data-pickup-options]', drawer).innerHTML = $$('option', pickup).map(function (o) {
       var active = o.value === pickup.value;
+      var displayName = o.dataset.display || o.dataset.name;
+      var addr = o.dataset.addr ? '<span class="pickup-addr">📍 ' + esc(o.dataset.addr) + '</span>' : '';
       return '<button type="button" class="pickup-option' + (active ? ' is-selected' : '') + '" data-pickup-id="' + esc(o.value) + '" aria-pressed="' + active + '"' + (o.disabled ? ' disabled' : '') + '>' +
-        '<span class="pickup-radio" aria-hidden="true"></span><span class="pickup-name">' + esc(o.dataset.name) + '</span>' +
+        '<span class="pickup-radio" aria-hidden="true"></span>' +
+        '<span class="pickup-info"><span class="pickup-name">' + esc(displayName) + '</span>' + addr + '</span>' +
         '<span class="pickup-status pickup-status--' + o.dataset.status + '"><span aria-hidden="true"></span>' + esc(o.dataset.label) + '</span></button>';
     }).join('');
     var ready = puedeEnviar(items);
