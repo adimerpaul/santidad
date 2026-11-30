@@ -14,7 +14,7 @@ use Illuminate\Validation\Rule;
 
 class WhatsAppBotCatalogController extends Controller
 {
-    private const RESTRICTED_SUBCATEGORY_REGEX = '/\b(controlad[oa]s?|psicotropic[oa]s?|estupefacientes?|antibioticos?|receta|dispositivos? medicos?|reactivos? de diagnostico)\b/';
+    private const RESTRICTED_SUBCATEGORY_REGEX = '/\b(controlad[oa]s?|psicotropic[oa]s?|estupefacientes?|antibioticos?|receta|reactivos? de diagnostico)\b/';
     private const ACTIVE_VALUES = ['ACTIVO', '1', 1, 'TRUE', 'true', 'ON', 'YES'];
 
     public function overview(Request $request, WhatsAppIntentDetector $language): JsonResponse
@@ -191,12 +191,12 @@ class WhatsAppBotCatalogController extends Controller
 
         if ($classification === 'otc' && $policy->isRestricted($product, true)) {
             return response()->json([
-                'message' => 'Este producto pertenece a una subcategoría o registro sanitario restringido (antibióticos, controlados, receta o dispositivos) y no puede habilitarse como OTC.',
+                'message' => 'Este producto pertenece a una subcategoría restringida (antibióticos, controlados o receta obligatoria) y no puede habilitarse como OTC.',
             ], 422);
         }
         if ($classification === 'non_regulated' && $policy->isRestricted($product, false)) {
             return response()->json([
-                'message' => 'Este producto tiene registro sanitario o término clínico; si es de venta libre usa la opción OTC (solo precio y disponibilidad).',
+                'message' => 'Este producto tiene registro sanitario (II, NN o DI) o término clínico; si es de venta libre usa la opción OTC (solo precio y disponibilidad).',
             ], 422);
         }
 

@@ -17,44 +17,67 @@
 @section('content')
 <div class="wrap">
 
-  {{-- ===== Hero: el carrusel principal (Carousel tipo Normal) va de fondo y el texto encima ===== --}}
-  <section class="hero hero-bg {{ $banners->isEmpty() ? 'sin-fondo' : '' }}" @if($banners->isNotEmpty()) aria-roledescription="carrusel" data-banner data-fade @endif>
-    @if($banners->isNotEmpty())
-      <div class="hero-slides" data-banner-track>
-        @foreach($banners as $i => $b)
-          <div class="hero-slide {{ $i === 0 ? 'on' : '' }}" aria-roledescription="diapositiva" aria-label="{{ $i + 1 }} de {{ $banners->count() }}">
-            <picture>
-              @if($b->movil)<source media="(max-width: 640px)" srcset="{{ $b->movil }}">@endif
-              <img src="{{ $b->img }}" alt="Promoción {{ $i + 1 }} — Farmacias Santidad Divina" width="1221" height="560" @if($i > 0) loading="lazy" @else fetchpriority="high" @endif>
-            </picture>
-            @if($b->url)<a href="{{ $b->url }}" class="hero-slide-link" aria-label="Ver promoción {{ $i + 1 }}"></a>@endif
+  {{-- ===== Hero: carrusel dinámico limpio (sin tapar la imagen) + barra moderna debajo ===== --}}
+  @if($banners->isNotEmpty())
+    <section class="hero-showcase" aria-label="Promociones destacadas">
+      <div class="hero-carousel" aria-roledescription="carrusel" data-banner data-fade>
+        <div class="hero-stage">
+          <div class="hero-slides" data-banner-track>
+            @foreach($banners as $i => $b)
+              <div class="hero-slide {{ $i === 0 ? 'on' : '' }}" aria-roledescription="diapositiva" aria-label="{{ $i + 1 }} de {{ $banners->count() }}">
+                <picture>
+                  @if($b->movil && $b->movil !== $b->img)<source media="(max-width: 640px)" srcset="{{ $b->movil }}">@endif
+                  <img src="{{ $b->img }}" alt="Promoción {{ $i + 1 }} — Farmacias Santidad Divina" width="1221" height="560" @if($i > 0) loading="lazy" @else fetchpriority="high" @endif>
+                </picture>
+                @if($b->url)<a href="{{ $b->url }}" class="hero-slide-link" aria-label="Ver promoción {{ $i + 1 }}"></a>@endif
+              </div>
+            @endforeach
           </div>
-        @endforeach
-      </div>
-    @endif
-    <span class="hero-overlay" aria-hidden="true"></span>
-    <span class="hero-glow2" aria-hidden="true"></span>
 
-    <div class="hero-content">
-      <h1><span>Tu farmacia en Oruro.</span><span style="color:#bff1ff">Abierta las 24 horas.</span></h1>
-      <span class="hero-pill"><i class="ph-duotone ph-clock"></i>{{ $abiertas }} de {{ $sucursales->count() }} sucursales abiertas ahora</span>
-      <p>Medicamentos, dermocosmética y cuidado personal a precio solidario. Busca tu producto, revisa en qué sucursal hay stock y recógelo o recíbelo en casa.</p>
-      <div class="hero-cta">
-        <a class="btn btn-pink" href="{{ route('tienda.descuentos') }}" style="padding-inline:24px;box-shadow:0 8px 20px rgba(214,0,108,.35)">Ver descuentos</a>
-        <a class="btn btn-white" href="#sucursales" style="min-height:48px;padding-inline:22px"><i class="ph-duotone ph-map-pin" aria-hidden="true"></i>Encontrar sucursal</a>
-      </div>
-    </div>
+          @if($banners->count() > 1)
+            <button type="button" class="hero-nav l" aria-label="Promoción anterior" data-banner-prev><i class="ph-duotone ph-caret-left"></i></button>
+            <button type="button" class="hero-nav r" aria-label="Siguiente promoción" data-banner-next><i class="ph-duotone ph-caret-right"></i></button>
+          @endif
+        </div>
 
-    @if($banners->count() > 1)
-      <button type="button" class="banner-arrow l" aria-label="Anterior" data-banner-prev><i class="ph-duotone ph-caret-left"></i></button>
-      <button type="button" class="banner-arrow r" aria-label="Siguiente" data-banner-next><i class="ph-duotone ph-caret-right"></i></button>
-      <div class="banner-dots" data-banner-dots>
-        @foreach($banners as $i => $b)
-          <button type="button" class="{{ $i === 0 ? 'on' : '' }}" aria-label="Ir a la promoción {{ $i + 1 }}"></button>
-        @endforeach
+        @if($banners->count() > 1)
+          <div class="hero-controls">
+            <div class="hero-dots" data-banner-dots>
+              @foreach($banners as $i => $b)
+                <button type="button" class="{{ $i === 0 ? 'on' : '' }}" aria-label="Ir a la promoción {{ $i + 1 }}"><span></span></button>
+              @endforeach
+            </div>
+            <span class="hero-counter tnum" data-banner-count>1 / {{ $banners->count() }}</span>
+          </div>
+        @endif
       </div>
-    @endif
-  </section>
+
+      <div class="hero-strip">
+        <div class="hero-strip-info">
+          <span class="hero-live"><span class="hero-live-dot" aria-hidden="true"></span>{{ $abiertas }} de {{ $sucursales->count() }} sucursales abiertas ahora</span>
+          <h1 class="hero-strip-title">Tu farmacia en Oruro, <span>abierta las 24 horas</span></h1>
+          <p class="hero-strip-sub">Medicamentos, dermocosmética y cuidado personal a precio solidario. Revisa stock por sucursal y pide en línea.</p>
+        </div>
+        <div class="hero-strip-actions">
+          <a class="btn btn-pink" href="{{ route('tienda.descuentos') }}"><i class="ph-duotone ph-tag" aria-hidden="true"></i>Ver descuentos</a>
+          <a class="btn hero-btn-outline" href="#sucursales"><i class="ph-duotone ph-map-pin" aria-hidden="true"></i>Encontrar sucursal</a>
+        </div>
+      </div>
+    </section>
+  @else
+    <section class="hero hero-bg sin-fondo">
+      <span class="hero-glow2" aria-hidden="true"></span>
+      <div class="hero-content">
+        <h1><span>Tu farmacia en Oruro.</span><span style="color:#bff1ff">Abierta las 24 horas.</span></h1>
+        <span class="hero-pill"><i class="ph-duotone ph-clock"></i>{{ $abiertas }} de {{ $sucursales->count() }} sucursales abiertas ahora</span>
+        <p>Medicamentos, dermocosmética y cuidado personal a precio solidario. Busca tu producto, revisa en qué sucursal hay stock y recógelo o recíbelo en casa.</p>
+        <div class="hero-cta">
+          <a class="btn btn-pink" href="{{ route('tienda.descuentos') }}" style="padding-inline:24px;box-shadow:0 8px 20px rgba(214,0,108,.35)">Ver descuentos</a>
+          <a class="btn btn-white" href="#sucursales" style="min-height:48px;padding-inline:22px"><i class="ph-duotone ph-map-pin" aria-hidden="true"></i>Encontrar sucursal</a>
+        </div>
+      </div>
+    </section>
+  @endif
 
   {{-- ===== Promos ===== --}}
   <section class="promos" aria-label="Promociones">
@@ -134,18 +157,27 @@
 
   {{-- ===== Carrusel medio (Carousel tipo Medio) ===== --}}
   @if($medios->isNotEmpty())
-    <section class="banner medio" aria-roledescription="carrusel" aria-label="Novedades" data-banner>
-      <div class="banner-track" data-banner-track>
-        @foreach($medios as $i => $b)
-          @php $tagB = $b->url ? 'a' : 'div'; @endphp
-          <{{ $tagB }} class="banner-slide" @if($b->url) href="{{ $b->url }}" @endif>
-            <img src="{{ $b->img }}" alt="Novedad {{ $i + 1 }} — Farmacias Santidad Divina" loading="lazy" width="1221" height="400">
-          </{{ $tagB }}>
-        @endforeach
+    <section class="hero-carousel" aria-roledescription="carrusel" aria-label="Novedades" data-banner>
+      <div class="banner medio">
+        <div class="banner-track" data-banner-track>
+          @foreach($medios as $i => $b)
+            @php $tagB = $b->url ? 'a' : 'div'; @endphp
+            <{{ $tagB }} class="banner-slide" @if($b->url) href="{{ $b->url }}" @endif>
+              <img src="{{ $b->img }}" alt="Novedad {{ $i + 1 }} — Farmacias Santidad Divina" loading="lazy" width="1221" height="400">
+            </{{ $tagB }}>
+          @endforeach
+        </div>
+        @if($medios->count() > 1)
+          <button type="button" class="hero-nav l" aria-label="Anterior novedad" data-banner-prev><i class="ph-duotone ph-caret-left"></i></button>
+          <button type="button" class="hero-nav r" aria-label="Siguiente novedad" data-banner-next><i class="ph-duotone ph-caret-right"></i></button>
+        @endif
       </div>
       @if($medios->count() > 1)
-        <div class="banner-dots" data-banner-dots>
-          @foreach($medios as $i => $b)<button type="button" class="{{ $i === 0 ? 'on' : '' }}" aria-label="Ir a la novedad {{ $i + 1 }}"></button>@endforeach
+        <div class="hero-controls">
+          <div class="hero-dots" data-banner-dots>
+            @foreach($medios as $i => $b)<button type="button" class="{{ $i === 0 ? 'on' : '' }}" aria-label="Ir a la novedad {{ $i + 1 }}"><span></span></button>@endforeach
+          </div>
+          <span class="hero-counter tnum" data-banner-count>1 / {{ $medios->count() }}</span>
         </div>
       @endif
     </section>

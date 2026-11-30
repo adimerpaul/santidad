@@ -59,7 +59,7 @@ class WhatsAppIntentDetector
                 . '|\b(?:donde tienen?|tienen?) sucur[sz]ales(?: en oruro)?[ .]*$|^(?:las |sus )?sucur[sz]ales[ .]*$/',
             'abierta' => '/\b(abiert[ao]s?|cerrad[ao]s?|atendiendo|atiend(?:e|en) (ahorita|ahora|todavia))\b/',
             'horario' => '/\b(horari[oa]s?|orari[oa]s?|a que hora|hasta que hora|atiend[ea]n?|atienes|atencion|abren?|cierran?|24\s*(?:horas?|hrs?|h)|todo el dia|dia y noche)\b/',
-            'producto' => '/\b(productos?|medicamentos?|remedios?|farmacos?|marca|presentacion|protectores?|bloqueadores?|shampoo|shampu|cremas?|jabon|categoria|mas pequen[oa]|mas chic[oa])\b/',
+            'producto' => '/\b(productos?|medicamentos?|remedios?|farmacos?|marca|presentacion|protectores?|bloqueadores?|shampoo|shampu|cremas?|jabon|categoria|mas pequen[oa]|mas chic[oa]|preservativos?|condon(?:es)?|gasas?|vendas?|termometros?|jeringas?|panales)\b/',
             'disponibilidad' => '/\b(tiene[ns]?|hay|venden?|manejan?|stock|disponib\w*|queda[n]?)\b/',
             'precio' => '/\b(precio|cuanto (vale|cuesta|sale|esta)|a cuanto|precios|costo|presupuesto|mas barat[oa]|mas economic[oa]|menos de)\b/',
             'pedido' => '/\b(hacer un pedido|quiero pedir|hacer una compra|quiero comprar|reserv(?:a|as|ar|o|amos|arlo|arla|arlos|arlas)?|apartar|apartado|separar(?:me|lo|la)?)\b/',

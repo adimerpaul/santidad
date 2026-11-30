@@ -30,25 +30,33 @@ class WhatsAppProductCatalog
         }
 
         $scores = [];
+        $hasCat = Schema::hasTable('categories') && Schema::hasColumn('products', 'category_id');
+        $hasSub = Schema::hasTable('subcategories') && Schema::hasColumn('products', 'subcategory_id');
         $query = $this->policy->candidates()->select('products.id', 'products.nombre', 'products.marca', 'products.nombreComun');
-        if (Schema::hasTable('categories') && Schema::hasColumn('products', 'category_id')) {
+        if ($hasCat) {
             $query->leftJoin('categories', 'categories.id', '=', 'products.category_id')->addSelect('categories.name as catalog_category');
         }
+        if ($hasSub) {
+            $query->leftJoin('subcategories', 'subcategories.id', '=', 'products.subcategory_id')->addSelect('subcategories.name as catalog_subcategory');
+        }
         $needles = array_slice(array_values(array_filter($terms, fn ($word) => strlen($word) >= 4 && !ctype_digit($word))), 0, 4);
-        $query->where(function ($query) use ($needles) {
+        $query->where(function ($query) use ($needles, $hasCat, $hasSub) {
             foreach ($needles as $word) {
                 $prefix = substr($word, 0, 3);
                 foreach (['products.nombre', 'products.marca', 'products.nombreComun'] as $column) {
                     $query->orWhere($column, 'like', '%' . $prefix . '%');
                 }
-                if (Schema::hasTable('categories') && Schema::hasColumn('products', 'category_id')) {
+                if ($hasCat) {
                     $query->orWhere('categories.name', 'like', '%' . $prefix . '%');
+                }
+                if ($hasSub) {
+                    $query->orWhere('subcategories.name', 'like', '%' . $prefix . '%');
                 }
             }
         });
         $normalizedQuery = $this->normalizePresentation($text);
         foreach ($query->orderBy('products.id')->limit(100)->get() as $candidate) {
-            $candidateText = $this->normalizePresentation("$candidate->nombre $candidate->marca $candidate->nombreComun $candidate->catalog_category");
+            $candidateText = $this->normalizePresentation("$candidate->nombre $candidate->marca $candidate->nombreComun $candidate->catalog_category $candidate->catalog_subcategory");
             if (!$this->matchesRequestedFormText($normalizedQuery, $candidateText)) {
                 continue;
             }
@@ -56,7 +64,12 @@ class WhatsAppProductCatalog
             $score = 0;
             $strong = false;
             foreach ($terms as $term) {
-                if (in_array($term, $words, true)) {
+                $singular = strlen($term) >= 5 && str_ends_with($term, 's') ? rtrim($term, 's') : null;
+                $plural = strlen($term) >= 4 && !str_ends_with($term, 's') ? ($term . 's') : null;
+                if (in_array($term, $words, true)
+                    || ($singular && in_array($singular, $words, true))
+                    || ($plural && in_array($plural, $words, true))
+                ) {
                     $score += 4;
                     $strong = $strong || !ctype_digit($term);
                     continue;
@@ -258,8 +271,11 @@ class WhatsAppProductCatalog
 
     private function normalizePresentation(string $text): string
     {
+        $normalized = $this->language->normalize($text);
+        $normalized = preg_replace('/\bcondon(?:es)?\b/', 'preservativos', $normalized);
+
         return preg_replace_callback('/\b(\d+)\s*(ml|mg|gr|g)\b/', fn ($part) => $part[1] . ($part[2] === 'gr' ? 'g' : $part[2]),
-            $this->language->normalize($text));
+            $normalized);
     }
 
     public function availability(Product $product, Agencia $branch, int $quantity): ?bool
@@ -309,6 +325,9 @@ class WhatsAppProductCatalog
 
     public function imageFilename(Product $product): ?string
     {
+        if (!$this->policy->allowsProductImage($product)) {
+            return null;
+        }
         $img = trim((string) ($product->imagen ?? ''));
         if ($img === '' || strcasecmp($img, 'productDefault.jpg') === 0) {
             return null;

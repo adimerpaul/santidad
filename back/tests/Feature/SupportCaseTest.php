@@ -1393,6 +1393,51 @@ class SupportCaseTest extends TestCase
             && ($req['image']['link'] ?? null) === 'https://santidad.example/images/labial.jpg'
             && str_contains($req['image']['caption'] ?? '', 'Protector Labial Hidratante'));
 
+        // 3b. Productos con registro DI en Salud Sexual / Preservativos se habilitan como OTC (no como non_regulated) y NUNCA envían foto a Meta
+        Schema::table('products', function (Blueprint $table) {
+            if (!Schema::hasColumn('products', 'category_id')) {
+                $table->unsignedBigInteger('category_id')->nullable();
+            }
+            if (!Schema::hasColumn('products', 'registroSanitario')) {
+                $table->string('registroSanitario')->nullable();
+            }
+        });
+        if (!Schema::hasTable('categories')) {
+            Schema::create('categories', function (Blueprint $table) {
+                $table->id();
+                $table->string('name');
+            });
+        }
+        DB::table('categories')->insert(['id' => 11, 'name' => 'Salud Sexual']);
+        DB::table('subcategories')->insert(['id' => 31, 'name' => 'Preservativos']);
+        DB::table('products')->insert([
+            'id' => 46,
+            'nombre' => 'MASCULAN DOTTED',
+            'marca' => 'MASCULAN',
+            'activo' => 'ACTIVO',
+            'category_id' => 11,
+            'subcategory_id' => 31,
+            'registroSanitario' => 'DI 423882020',
+            'whatsapp_classification' => 'pending',
+            'cantidadSucursal1' => 12,
+            'precio' => 14.11,
+            'imagen' => 'https://santidad.example/images/masculan-box.jpg',
+        ]);
+
+        // Rechaza non_regulated por tener registro DI, pero SÍ permite OTC
+        $this->patchJson('/api/support/bot-catalog/products/46', ['classification' => 'non_regulated'])->assertStatus(422);
+        $this->patchJson('/api/support/bot-catalog/products/46', ['classification' => 'otc'])->assertOk();
+
+        // El cliente busca "preservativos masculan" (o "condones masculan"): responde neutralmente y omite la imagen
+        $sexRes = $this->postJson('/api/support/ai/preview', ['session_id' => (string) Str::uuid(), 'use_ai' => false, 'question' => 'tienen preservativos masculan en Central?'])
+            ->assertOk();
+        $this->assertStringContainsString('MASCULAN DOTTED', $sexRes->json('replies.0.text'));
+        $this->assertNull($sexRes->json('replies.0.image'));
+
+        $this->postWhatsAppText('wamid.sex.noimg', '¿Tienen condones masculan en Central?')->assertOk();
+        Http::assertNotSent(fn ($req) => ($req['image']['link'] ?? null) === 'https://santidad.example/images/masculan-box.jpg'
+            || ($req['interactive']['header']['image']['link'] ?? null) === 'https://santidad.example/images/masculan-box.jpg');
+
         // 4. Conversational memory question ("que producto te pregunte?") keeps product focus and rejects gibberish/omitted prices
         $this->postJson('/api/support/ai/preview', $session + ['question' => 'que producto te pregunte?'])
             ->assertOk()
