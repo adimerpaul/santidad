@@ -20,6 +20,39 @@ class TiendaWebService
 {
     public const WHATSAPP = '59172319869';
 
+    public static function centralWhatsApp(): string
+    {
+        $configured = preg_replace('/\D/', '', (string) config('services.whatsapp_webhook.central_number', self::WHATSAPP));
+        if ($configured === '') {
+            return self::WHATSAPP;
+        }
+
+        return strlen($configured) === 8 ? '591' . $configured : $configured;
+    }
+
+    public static function branchConsultationText(string $branchName): string
+    {
+        $clean = trim(preg_replace('/\s+/u', ' ', $branchName));
+
+        return "Hola, deseo realizar una consulta en la sucursal {$clean}: ";
+    }
+
+    public static function branchConsultationUrl(string $branchName): string
+    {
+        return 'https://wa.me/' . self::centralWhatsApp() . '?text=' . rawurlencode(self::branchConsultationText($branchName));
+    }
+
+    public static function presentPublicAgencia(Agencia $agencia): Agencia
+    {
+        $central = self::centralWhatsApp();
+        $agencia->whatsapp = $central;
+        $agencia->whatsapp_turno_2 = null;
+        $agencia->setAttribute('whatsapp_central', $central);
+        $agencia->setAttribute('whatsapp_consulta_url', self::branchConsultationUrl((string) $agencia->nombre));
+
+        return $agencia;
+    }
+
     public function __construct(private readonly PromotionPricingService $promotionPricing)
     {
     }
@@ -31,8 +64,11 @@ class TiendaWebService
             Agencia::where('status', 'ACTIVO')->orderBy('id')->get()->toArray()
         );
 
-        return collect($agencias)->map(function (array $a) {
-            $nombre = $this->titulo($a['nombre'] ?? '');
+        $central = self::centralWhatsApp();
+
+        return collect($agencias)->map(function (array $a) use ($central) {
+            $rawNombre = trim((string) ($a['nombre'] ?? ''));
+            $nombre = $this->titulo($rawNombre);
             $horas  = $this->parseHorario($a['horario'] ?? '');
             $abierto = $this->estaAbierta($horas);
             $lat = is_numeric($a['latitud'] ?? null) ? (float) $a['latitud'] : null;
@@ -46,9 +82,9 @@ class TiendaWebService
                 'direccion' => $a['direccion'] ?: 'Oruro',
                 'telefono'  => $tel,
                 'telHref'   => $tel !== '' ? 'tel:+5912' . preg_replace('/\D/', '', $tel) : null,
-                'whatsapp'  => $this->whatsappNumero($a['whatsapp'] ?? ''),
-                'whatsappHref' => $this->whatsappUrl($a['whatsapp'] ?? ''),
-                'whatsappTurno2Href' => $this->whatsappUrl($a['whatsapp_turno_2'] ?? ''),
+                'whatsapp'  => $central,
+                'whatsappHref' => self::branchConsultationUrl($rawNombre !== '' ? $rawNombre : $nombre),
+                'whatsappTurno2Href' => null,
                 'horario'   => trim(($a['horario'] ?? '') . (!empty($a['atencion']) ? ' · ' . $a['atencion'] : '')),
                 'h24'       => $horas['h24'],
                 'abierto'   => $abierto,

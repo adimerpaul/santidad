@@ -42,6 +42,20 @@ String numeroWhatsApp(String numero) {
   return limpio.startsWith('591') ? limpio : '591$limpio';
 }
 
+/// Número central de WhatsApp para pedidos y consultas generales.
+String whatsappCentralNumero([String? desdeApi]) {
+  final apiLimpio = numeroWhatsApp(desdeApi ?? '');
+  if (apiLimpio.isNotEmpty) return apiLimpio;
+  final envLimpio = numeroWhatsApp(dotenv.env['WHATSAPP'] ?? '');
+  return envLimpio.isNotEmpty ? envLimpio : '59172319869';
+}
+
+/// Mensaje prellenado para consultar directamente a una sucursal específica.
+String mensajeConsultaSucursal(String nombreSucursal) {
+  final limpio = nombreSucursal.trim().replaceAll(RegExp(r'\s+'), ' ');
+  return 'Hola, deseo realizar una consulta en la sucursal $limpio: ';
+}
+
 /// Texto del pedido que se envía por WhatsApp.
 String mensajeWhatsAppPedido(Pedido pd) {
   final b = StringBuffer()

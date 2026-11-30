@@ -60,7 +60,7 @@
     <div style="padding:48px 0">
       <h2 style="font-family:var(--font-heading);font-weight:700;font-size:24px;margin:0">No encontramos ese producto</h2>
       <p style="margin:10px 0 20px;font-size:16px;max-width:52ch">Puede que lo tengamos con otro nombre o lo podamos conseguir. Envíanos la receta o el nombre y te cotizamos.</p>
-      <a class="btn btn-primary" href="https://wa.me/{{ $T::WHATSAPP }}?text={{ rawurlencode('Hola, busco: ' . $filtros['q']) }}" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;gap:8px;align-items:center"><i class="ph-duotone ph-whatsapp-logo"></i>Cotizar por WhatsApp</a>
+      <a class="btn btn-primary" href="https://wa.me/{{ $T::centralWhatsApp() }}?text={{ rawurlencode('Hola, busco: ' . $filtros['q']) }}" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;gap:8px;align-items:center"><i class="ph-duotone ph-whatsapp-logo"></i>Cotizar por WhatsApp</a>
     </div>
   @else
     <div class="grid-products">

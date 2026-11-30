@@ -21,7 +21,11 @@ class SupportCaseTest extends TestCase
     {
         parent::setUp();
         config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
-        config(['services.support_realtime' => [], 'services.whatsapp_webhook.graph_version' => 'v25.0']);
+        config([
+            'services.support_realtime' => [],
+            'services.whatsapp_webhook.graph_version' => 'v25.0',
+            'services.whatsapp_webhook.catalog_price_channel' => null,
+        ]);
         DB::purge('sqlite');
 
         Schema::create('agencias', function (Blueprint $table) {
@@ -60,6 +64,7 @@ class SupportCaseTest extends TestCase
             '2026_11_20_000001_add_whatsapp_bot_step_to_support_cases.php',
             '2026_11_20_000002_add_whatsapp_assistant_configuration.php',
             '2026_11_24_000001_create_whatsapp_ai_control_tables.php',
+            '2026_11_24_000002_create_whatsapp_ai_events.php',
         ] as $file) {
             (require database_path('migrations/' . $file))->up();
         }
@@ -333,8 +338,11 @@ class SupportCaseTest extends TestCase
         $this->postWhatsAppText('wamid.greet', 'Hola')->assertOk();
         $this->postWhatsAppText('wamid.greet', 'Hola')->assertOk();
         Http::assertSentCount(1);
-        Http::assertSent(fn ($request) => $request['type'] === 'text'
-            && $request['text']['body'] === "Hola, soy el asistente de Farmacias Santidad Divina.\n\n¿En qué podemos ayudarte?");
+        Http::assertSent(fn ($request) => $request['type'] === 'interactive'
+            && $request['interactive']['type'] === 'list'
+            && ($request['interactive']['body']['text'] ?? '') === "¡Hola! 😊 Qué gusto saludarte, bienvenido a *Farmacias Santidad Divina*.\n¿En qué podemos ayudarte?"
+            && array_column($request['interactive']['action']['sections'][0]['rows'] ?? [], 'id')
+                === ['support:greet:branches', 'support:greet:hours', 'support:greet:products', 'support:greet:complaints']);
         $this->postWhatsAppText('wamid.open-menu', 'menú')->assertOk();
         Http::assertSentCount(3);
         Http::assertSent(fn ($request) => $request['type'] === 'interactive'
@@ -531,16 +539,19 @@ class SupportCaseTest extends TestCase
         $this->assertStringNotContainsString('API', $this->lastBotText());
     }
 
-    public function test_whatsapp_requires_explicit_physical_channel_and_never_quotes_otc(): void
+    public function test_whatsapp_requires_explicit_physical_channel_and_quotes_verified_otc_only_price_and_stock(): void
     {
         $this->enableBot();
         DB::table('products')->insert([
             ['nombre' => 'Protector Umbrella 50 ml', 'marca' => 'Umbrella', 'activo' => 'ACTIVO', 'whatsapp_classification' => 'non_regulated', 'precio' => 42],
             ['nombre' => 'Producto especial', 'marca' => 'Ejemplo', 'activo' => 'ACTIVO', 'whatsapp_classification' => 'otc', 'precio' => 17],
+            ['nombre' => 'Producto pendiente', 'marca' => 'Ejemplo', 'activo' => 'ACTIVO', 'whatsapp_classification' => 'pending', 'precio' => 9],
         ]);
         $pricing = $this->mock(PromotionPricingService::class);
         $pricing->shouldReceive('resolve')->with(\Mockery::on(fn ($product) => $product->nombre === 'Protector Umbrella 50 ml'), 'physical', 1)
-            ->once()->andReturn(['precio_venta' => 40.50]);
+            ->andReturn(['precio_venta' => 40.50]);
+        $pricing->shouldReceive('resolve')->with(\Mockery::on(fn ($product) => $product->nombre === 'Producto especial'), 'physical', 1)
+            ->andReturn(['precio_venta' => 17.00]);
 
         $this->postWhatsAppText('wamid.price', 'Precio de Umbrella 50 ml en Central')->assertOk();
         $this->assertStringNotContainsString('Bs', $this->lastBotText());
@@ -548,8 +559,36 @@ class SupportCaseTest extends TestCase
         $this->postWhatsAppText('wamid.price2', 'Precio de Umbrella 50 ml en Central')->assertOk();
         $this->assertStringContainsString('Bs 40,50', $this->lastBotText());
         $this->postWhatsAppText('wamid.otc', 'Precio del Producto especial en Central')->assertOk();
-        $this->assertStringNotContainsString('Producto especial', $this->lastBotText());
-        $this->assertDatabaseHas('support_cases', ['mode' => 'manual']);
+        $this->assertStringContainsString('Producto especial', $this->lastBotText());
+        $this->assertStringContainsString('Bs 17,00', $this->lastBotText());
+        $this->postWhatsAppText('wamid.pending', 'Precio del Producto pendiente en Central')->assertOk();
+        $this->assertStringNotContainsString('Bs 9', $this->lastBotText());
+
+        // An authorized OTC product should not be blocked by pending siblings in the same family
+        DB::table('products')->insert([
+            ['nombre' => 'Antigripal LCH Día y Noche', 'marca' => 'LCH', 'activo' => 'ACTIVO', 'whatsapp_classification' => 'otc', 'precio' => 14.34, 'cantidadSucursal1' => 10],
+            ['nombre' => 'Antigripal Plus Sobres', 'marca' => 'Otro', 'activo' => 'ACTIVO', 'whatsapp_classification' => 'pending', 'precio' => 5.00, 'cantidadSucursal1' => 10],
+        ]);
+        $pricing->shouldReceive('resolve')->with(\Mockery::on(fn ($product) => $product->nombre === 'Antigripal LCH Día y Noche'), 'physical', 1)
+            ->andReturn(['precio_venta' => 14.30]);
+        // Transposed typo ('antigripla lch') must still match the OTC product cleanly
+        $ctxOtc = app(\App\Services\WhatsAppAiContext::class)->project(new SupportCase(['mode' => 'bot']), 'tiene antigripla lch?');
+        $this->assertFalse($ctxOtc['local']);
+        $toolkitOtc = app(\App\Services\WhatsAppAiToolkit::class)->run(
+            new SupportCase(['mode' => 'bot']),
+            'tiene antigripla lch?',
+            null, null,
+            [],
+            ['disponibilidad']
+        );
+        $this->assertTrue($toolkitOtc['can_write']);
+        $this->assertTrue($toolkitOtc['tool_results']['consulta_productos']['medicamento_venta_libre']);
+        $this->assertSame('Antigripal LCH Día y Noche', $toolkitOtc['tool_results']['consulta_productos']['producto']);
+
+        $grounding = ['prices' => [17.0], 'price_allowed' => true, 'percentages' => [], 'hours' => [], 'exact_times' => []];
+        $this->assertSame('unauthorized_medical_claim',
+            \App\Services\WhatsAppAiDraft::validateProse('El Producto especial cuesta Bs 17,00 y sirve para la gripe.', $grounding)['reason']);
+        $this->assertTrue(\App\Services\WhatsAppAiDraft::validateProse('El Producto especial cuesta Bs 17,00 en Central.', $grounding)['ok']);
     }
 
     public function test_whatsapp_automatically_answers_product_and_hours_in_the_same_message(): void
@@ -575,6 +614,7 @@ class SupportCaseTest extends TestCase
         Http::preventStrayRequests();
         Http::fake(['https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.bot']]])]);
 
+        config(['services.whatsapp_ai.enabled' => false]);
         $this->postWhatsAppText('wamid.local', 'Dirección de Central')->assertOk();
         $this->postWhatsAppText('wamid.local', 'Dirección de Central')->assertOk();
 
@@ -585,62 +625,1435 @@ class SupportCaseTest extends TestCase
         $this->assertSame(0, app(AIIntentService::class)->summary()['requests']);
     }
 
-    public function test_cloudflare_panel_saves_settings_and_only_probes_for_admin(): void
+    public function test_cloudflare_publishes_after_commit_and_keeps_sensitive_content_in_laravel(): void
+    {
+        $this->enableBot();
+        $this->configureCloudflare();
+        Http::fake([
+            'https://worker.example/events' => function ($request) {
+                $this->assertSame(0, DB::transactionLevel());
+                $body = $request->body();
+                $this->assertStringNotContainsString('59178887777', $body);
+                $this->assertStringNotContainsString('Alicia', $body);
+                $this->assertSame(1, $request['version']);
+                return Http::response(['accepted' => true], 202);
+            },
+        ]);
+        $this->postWhatsAppText('wamid.external', '¿Dónde está Central? Soy Alicia 59178887777')->assertOk();
+        $event = DB::table('whatsapp_ai_events')->first();
+        $this->assertSame('accepted', $event->state);
+        $this->assertDatabaseCount('support_messages', 1);
+        Http::assertSentCount(1);
+
+        $lease = (string) Str::uuid();
+        $context = $this->internal(['action' => 'claim', 'event_id' => $event->id, 'lease' => $lease])
+            ->assertOk()->assertJsonPath('skip', false)->json();
+        $this->assertStringNotContainsString('Alicia', json_encode($context));
+        $this->assertStringNotContainsString('59178887777', json_encode($context));
+        $this->internal(['action' => 'tools', 'event_id' => $event->id, 'lease' => $lease, 'topics' => ['direccion']])
+            ->assertOk()->assertJsonStructure(['verified_facts' => ['detalle']]);
+        $this->internal(['action' => 'finish', 'event_id' => $event->id, 'lease' => $lease, 'draft' => "Claro, te cuento.\n[detalle]"])
+            ->assertOk()->assertJsonPath('state', 'completed');
+        $this->assertStringStartsWith("Claro, te cuento.\n", $this->lastBotText());
+        $this->assertDatabaseHas('support_cases', ['whatsapp_indicator' => 'ai']);
+        $this->assertDatabaseCount('support_messages', 2);
+        $this->internal(['action' => 'claim', 'event_id' => $event->id, 'lease' => (string) Str::uuid()])
+            ->assertOk()->assertJsonPath('skip', true);
+        Http::assertSentCount(2);
+    }
+
+    public function test_cloudflare_timeout_is_republished_by_duplicate_webhook_without_parallel_bot(): void
+    {
+        $this->enableBot();
+        $this->configureCloudflare();
+        $attempts = 0;
+        Http::fake(['https://worker.example/events' => function () use (&$attempts) {
+            if (++$attempts === 1) {
+                throw new \Illuminate\Http\Client\ConnectionException('Timeout simulado');
+            }
+            return Http::response(['accepted' => true], 202);
+        }]);
+        $this->postWhatsAppText('wamid.uncertain', 'Hola')->assertOk();
+        $this->assertDatabaseHas('whatsapp_ai_events', ['state' => 'unknown']);
+        $this->assertDatabaseCount('support_messages', 1);
+        $this->postWhatsAppText('wamid.uncertain', 'Hola')->assertOk();
+        $this->assertDatabaseHas('whatsapp_ai_events', ['state' => 'accepted']);
+        $this->assertDatabaseCount('support_messages', 1);
+        $this->assertDatabaseCount('whatsapp_ai_events', 1);
+        $this->assertSame(2, $attempts);
+        Http::assertSentCount(1);
+    }
+
+    public function test_confirmed_producer_rejection_runs_traditional_bot_outside_transactions(): void
+    {
+        $this->enableBot();
+        $this->configureCloudflare();
+        Http::fake([
+            'https://worker.example/events' => Http::response([], 401),
+            'https://graph.facebook.com/*' => function () {
+                $this->assertSame(0, DB::transactionLevel());
+                return Http::response(['messages' => [['id' => 'wamid.local']]]);
+            },
+        ]);
+        $this->postWhatsAppText('wamid.reject', 'Hola')->assertOk();
+        $this->assertDatabaseHas('whatsapp_ai_events', ['state' => 'fallback']);
+        $this->assertStringContainsString('¿En qué podemos ayudarte?', $this->lastBotText());
+        Http::assertSentCount(2);
+    }
+
+    public function test_service_signatures_reject_replay_tampering_and_invalid_tools(): void
     {
         $this->configureCloudflare();
-        Http::preventStrayRequests();
-        Http::fake(['https://api.cloudflare.com/*' => Http::response([
-            'success' => true,
-            'result' => ['response' => 'OK', 'usage' => ['neurons' => 17, 'prompt_tokens' => 52, 'completion_tokens' => 24]],
-        ])]);
+        $body = json_encode(['action' => 'authorize', 'publication_nonce' => (string) Str::uuid(), 'lease' => (string) Str::uuid()]);
+        $path = '/api/internal/whatsapp-ai/execute';
+        $headers = \App\Services\WhatsAppAiSignature::headers('POST', $path, $body);
+        $this->call('POST', $path, [], [], [], $this->transformHeadersToServerVars($headers), $body)->assertOk();
+        $this->call('POST', $path, [], [], [], $this->transformHeadersToServerVars($headers), $body)->assertConflict();
+        $this->call('POST', $path, [], [], [], $this->transformHeadersToServerVars($headers), $body . ' ')->assertUnauthorized();
+        $this->internal(['action' => 'tools', 'event_id' => (string) Str::uuid(), 'lease' => (string) Str::uuid(), 'topics' => ['ejecutar_sql']])
+            ->assertUnprocessable();
+    }
 
+    public function test_cloudflare_cancels_old_messages_and_manual_takeover_before_final_send(): void
+    {
+        $this->enableBot();
+        $this->configureCloudflare();
+        Http::fake(['https://worker.example/events' => Http::response([], 202)]);
+        $this->postWhatsAppText('wamid.first', 'Hola')->assertOk();
+        $first = DB::table('whatsapp_ai_events')->first();
+        $this->postWhatsAppText('wamid.second', 'Horario de Central')->assertOk();
+        $second = DB::table('whatsapp_ai_events')->where('id', '!=', $first->id)->first();
+        $lease = (string) Str::uuid();
+        $this->internal(['action' => 'claim', 'event_id' => $first->id, 'lease' => $lease])->assertOk()->assertJsonPath('skip', true);
+        $this->internal(['action' => 'claim', 'event_id' => $second->id, 'lease' => $lease])->assertOk()->assertJsonPath('skip', false);
+        $this->internal(['action' => 'claim', 'event_id' => $second->id, 'lease' => (string) Str::uuid()])->assertConflict();
+        $this->internal(['action' => 'tools', 'event_id' => $second->id, 'lease' => $lease, 'topics' => ['horario']])->assertOk();
+        SupportCase::first()->update(['mode' => 'manual']);
+        $this->internal(['action' => 'finish', 'event_id' => $second->id, 'lease' => $lease])->assertOk()->assertJsonPath('state', 'cancelled');
+        $this->assertDatabaseCount('support_messages', 2);
+        Http::assertSentCount(2);
+    }
+
+    public function test_cloudflare_refinalizes_authorization_and_ambiguous_meta_send_is_never_retried(): void
+    {
+        $this->enableBot();
+        $this->configureCloudflare();
+        Http::fake([
+            'https://worker.example/events' => Http::response([], 202),
+            'https://graph.facebook.com/*' => function () {
+                $this->assertSame(0, DB::transactionLevel());
+                throw new \Illuminate\Http\Client\ConnectionException('Meta timeout');
+            },
+        ]);
+        $this->postWhatsAppText('wamid.meta-timeout', 'Hola')->assertOk();
+        $event = DB::table('whatsapp_ai_events')->first();
+        $lease = (string) Str::uuid();
+        $this->internal(['action' => 'claim', 'event_id' => $event->id, 'lease' => $lease])->assertOk();
+        $this->internal(['action' => 'fallback', 'event_id' => $event->id, 'lease' => $lease])->assertOk()->assertJsonPath('state', 'failed');
+        $this->internal(['action' => 'claim', 'event_id' => $event->id, 'lease' => (string) Str::uuid()])->assertOk()->assertJsonPath('skip', true);
+        $this->assertDatabaseHas('support_messages', ['author' => 'bot', 'whatsapp_state' => 'unknown']);
+        Http::assertSentCount(1);
+    }
+
+    public function test_cloudflare_budget_usage_is_idempotent_and_panel_remains_private(): void
+    {
+        $this->enableBot();
+        $this->configureCloudflare();
         $this->authenticate(2);
         $this->getJson('/api/support/ai')->assertForbidden();
-        $this->postJson('/api/support/ai/connection')->assertForbidden();
+        $this->authenticate(1);
+        $this->putJson('/api/support/ai', ['enabled' => true, 'model' => AIIntentService::MODELS[0], 'limit' => 100,
+            'fallback_model' => AIIntentService::MODELS[1], 'contingency' => false])->assertOk()->assertJsonPath('enabled', true);
+        $lease = (string) Str::uuid();
+        $call = (string) Str::uuid();
+        $this->internal(['action' => 'reserve', 'lease' => $lease, 'call_id' => $call])->assertOk()->assertJsonPath('allowed', true);
+        $this->internal(['action' => 'reserve', 'lease' => $lease, 'call_id' => (string) Str::uuid()])->assertOk()->assertJsonPath('allowed', false);
+        $data = ['action' => 'usage', 'lease' => $lease, 'call_id' => $call,
+            'usage' => ['neurons' => 17, 'prompt_tokens' => 50, 'completion_tokens' => 20]];
+        $this->internal($data)->assertOk();
+        $this->internal($data)->assertOk();
+        $this->getJson('/api/support/ai')->assertOk()->assertJsonPath('requests', 1)->assertJsonPath('neurons', 17)
+            ->assertJsonPath('budget', 17)->assertJsonMissingPath('api_key')->assertJsonMissingPath('shared_secret');
         Http::assertNothingSent();
+    }
+
+    public function test_cloudflare_rechecks_restricted_product_before_sending_and_ignores_business_echo(): void
+    {
+        $this->enableBot();
+        $this->configureCloudflare();
+        DB::table('products')->insert([
+            'nombre' => 'Protector Umbrella 50 ml', 'marca' => 'Umbrella', 'activo' => 'ACTIVO',
+            'whatsapp_classification' => 'non_regulated', 'cantidadSucursal1' => 4,
+        ]);
+        Http::fake(['https://worker.example/events' => Http::response([], 202)]);
+        $this->postWhatsAppText('wamid.product', '¿Tienen Umbrella en Central?')->assertOk();
+        $event = DB::table('whatsapp_ai_events')->first();
+        $lease = (string) Str::uuid();
+        $this->internal(['action' => 'claim', 'event_id' => $event->id, 'lease' => $lease])->assertOk();
+        $this->internal(['action' => 'tools', 'event_id' => $event->id, 'lease' => $lease, 'topics' => ['disponibilidad']])
+            ->assertOk()->assertSee('Umbrella');
+        DB::table('products')->update(['whatsapp_classification' => 'controlled']);
+        $this->internal(['action' => 'finish', 'event_id' => $event->id, 'lease' => $lease])->assertOk();
+        $this->assertStringNotContainsString('Umbrella', $this->lastBotText());
+        $this->assertDatabaseHas('support_cases', ['mode' => 'manual']);
+        $this->postWhatsAppText('wamid.echo', 'Respuesta desde el celular', fromApp: true)->assertOk();
+        $this->assertDatabaseCount('whatsapp_ai_events', 1);
+    }
+
+    public function test_expired_event_recovery_revokes_worker_and_sends_only_local_once(): void
+    {
+        $this->enableBot();
+        $this->configureCloudflare();
+        Http::fake(['https://worker.example/events' => Http::response([], 503)]);
+        $this->postWhatsAppText('wamid.recover', 'Hola')->assertOk();
+        $event = DB::table('whatsapp_ai_events')->first();
+        $this->authenticate(1);
+        $this->postJson("/api/support/ai/events/$event->id/recover")->assertConflict();
+        $this->travel(3)->minutes();
+        $this->postJson("/api/support/ai/events/$event->id/recover")->assertOk();
+        $this->postJson("/api/support/ai/events/$event->id/recover")->assertConflict();
+        $this->internal(['action' => 'claim', 'event_id' => $event->id, 'lease' => (string) Str::uuid()])
+            ->assertOk()->assertJsonPath('skip', true);
+        $this->assertDatabaseCount('support_messages', 2);
+    }
+
+    public function test_product_context_supports_cheaper_and_smaller_authorized_presentations(): void
+    {
+        $this->enableBot();
+        config(['services.whatsapp_webhook.catalog_price_channel' => 'physical']);
+        DB::table('products')->insert([
+            ['nombre' => 'Protector Umbrella 100 ml', 'marca' => 'Umbrella', 'activo' => 'ACTIVO',
+                'whatsapp_classification' => 'non_regulated', 'cantidadSucursal1' => 4, 'precio' => 60],
+            ['nombre' => 'Protector Umbrella 50 ml', 'marca' => 'Umbrella', 'activo' => 'ACTIVO',
+                'whatsapp_classification' => 'non_regulated', 'cantidadSucursal1' => 4, 'precio' => 40],
+        ]);
+        $pricing = $this->mock(PromotionPricingService::class);
+        $pricing->shouldReceive('resolve')->andReturnUsing(fn ($product) => ['precio_venta' => $product->precio]);
+        $this->postWhatsAppText('wamid.size1', 'Precio de Umbrella 100 ml en Central')->assertOk();
+        $this->assertStringContainsString('Bs 60,00', $this->lastBotText());
+        $this->postWhatsAppText('wamid.cheaper', '¿Y uno más barato?')->assertOk();
+        $this->assertStringContainsString('50 ml', $this->lastBotText());
+        $this->assertStringContainsString('Bs 40,00', $this->lastBotText());
+        $this->postWhatsAppText('wamid.size2', 'Precio de Umbrella 100 ml en Central')->assertOk();
+        $this->postWhatsAppText('wamid.smaller', '¿Hay una presentación más pequeña?')->assertOk();
+        $this->assertStringContainsString('50 ml', $this->lastBotText());
+    }
+
+    public function test_cloudflare_processing_lease_expires_and_circuit_limits_following_dispatches(): void
+    {
+        $this->enableBot();
+        $this->configureCloudflare();
+        Http::fake(['https://worker.example/events' => Http::response([], 202)]);
+        $this->postWhatsAppText('wamid.expired', 'Horario de Central')->assertOk();
+        $event = DB::table('whatsapp_ai_events')->first();
+        $lease = (string) Str::uuid();
+        $this->internal(['action' => 'claim', 'event_id' => $event->id, 'lease' => $lease])->assertOk();
+        $this->travel(2)->minutes();
+        $nextLease = (string) Str::uuid();
+        $this->internal(['action' => 'claim', 'event_id' => $event->id, 'lease' => $nextLease])->assertOk();
+        $this->internal(['action' => 'tools', 'event_id' => $event->id, 'lease' => $lease, 'topics' => ['horario']])->assertConflict();
+        for ($index = 0; $index < 3; $index++) {
+            $call = (string) Str::uuid();
+            $this->internal(['action' => 'reserve', 'event_id' => $event->id, 'lease' => $nextLease, 'call_id' => $call])
+                ->assertOk()->assertJsonPath('allowed', true);
+            $this->internal(['action' => 'usage', 'event_id' => $event->id, 'lease' => $nextLease,
+                'call_id' => $call, 'usage' => ['errors' => 1]])->assertOk();
+        }
+        $this->assertTrue(app(AIIntentService::class)->summary()['circuit_open']);
+        $this->internal(['action' => 'fallback', 'event_id' => $event->id, 'lease' => $nextLease])->assertOk();
+        $this->assertStringContainsString('*Central*', $this->lastBotText());
+    }
+
+    public function test_simulator_uses_isolated_memory_and_never_creates_real_messages(): void
+    {
+        $this->enableBot();
+        DB::table('agencias')->where('id', 1)->update(['horario' => '08:00 a 20:00']);
+        $session = (string) Str::uuid();
+        $input = ['session_id' => $session, 'use_ai' => false, 'question' => 'Orario de Central'];
+        $this->authenticate(2);
+        $this->postJson('/api/support/ai/preview', $input)->assertForbidden();
+        $this->deleteJson("/api/support/ai/preview/$session")->assertForbidden();
 
         $this->authenticate(1);
-        $this->getJson('/api/support/ai')->assertOk()->assertJsonMissingPath('api_key')->assertJsonMissingPath('account_id');
-        $this->putJson('/api/support/ai', ['enabled' => true, 'model' => AIIntentService::MODELS[1], 'limit' => 1500])
-            ->assertOk()->assertJsonPath('settings.limit', 1500)->assertJsonPath('settings.enabled', true)->assertJsonPath('enabled', false);
-        $this->postJson('/api/support/ai/connection')->assertOk()->assertJsonPath('available', true);
-        $this->getJson('/api/support/ai')->assertOk()->assertJsonPath('requests', 1)->assertJsonPath('neurons', 17)
-            ->assertJsonPath('budget', 17)->assertJsonPath('success', 0);
-        Http::assertSent(fn ($request) => str_ends_with($request->url(), AIIntentService::MODELS[1])
-            && $request->hasHeader('Authorization', 'Bearer fake-cloudflare'));
+        $this->postJson('/api/support/ai/preview', $input)->assertOk()
+            ->assertJsonPath('engine', 'traditional')->assertSee('08:00 a 20:00');
+        $this->postJson('/api/support/ai/preview', array_replace($input, ['question' => '¿Y a las 3?']))
+            ->assertOk()->assertJsonPath('replies.0.text', '¿Te refieres a las 3:00 a. m. o p. m.?');
+        $this->deleteJson("/api/support/ai/preview/$session")->assertNoContent();
+        $after = $this->postJson('/api/support/ai/preview', array_replace($input, ['question' => '¿Y a las 3?']))->assertOk();
+        $fresh = $this->postJson('/api/support/ai/preview', array_replace($input, [
+            'session_id' => (string) Str::uuid(), 'question' => '¿Y a las 3?',
+        ]))->assertOk();
+        $this->assertSame($after->json('replies'), $fresh->json('replies'));
+        $this->assertNotSame('¿Te refieres a las 3:00 a. m. o p. m.?', $after->json('replies.0.text'));
+        $this->assertDatabaseCount('support_cases', 0);
+        $this->assertDatabaseCount('support_messages', 0);
+        $this->assertDatabaseCount('whatsapp_ai_events', 0);
+        Http::assertNothingSent();
+    }
+
+    public function test_simulator_switches_from_hours_to_a_product_question_using_tienes(): void
+    {
+        $this->authenticate(1);
+        DB::table('agencias')->where('id', 1)->update([
+            'direccion' => 'Calle de prueba 123', 'horario' => '08:00 a 20:00',
+        ]);
+        DB::table('products')->insert([
+            'nombre' => 'Jabón de prueba', 'activo' => 'ACTIVO', 'whatsapp_classification' => 'non_regulated',
+        ]);
+        $session = ['session_id' => (string) Str::uuid(), 'use_ai' => false];
+        $route = '/api/support/ai/preview';
+        $this->postJson($route, $session + ['question' => '¿Está abierto?'])->assertOk()->assertSee('Calle de prueba');
+        $this->postJson($route, $session + ['question' => '¿Qué horarios tienes?'])->assertOk()
+            ->assertSee('08:00 a 20:00')->assertDontSee('Calle de prueba');
+        $this->postJson($route, $session + ['question' => '¿Tienes jabón de prueba?'])->assertOk()
+            ->assertJsonPath('intents', ['disponibilidad'])->assertSee('En qu')->assertDontSee('Horario habitual');
+        $this->assertDatabaseCount('support_cases', 0);
         $this->assertDatabaseCount('support_messages', 0);
     }
 
-    public function test_cloudflare_probe_records_failures_and_pauses_after_rate_limit(): void
+    public function test_simulator_cloudflare_callback_only_reads_synthetic_turn_with_automatic_ai_off(): void
     {
+        $this->enableBot();
+        $this->configureCloudflare();
+        config(['services.whatsapp_ai.enabled' => false]);
+        DB::table('agencias')->where('id', 1)->update(['direccion' => 'Calle de prueba 123']);
+        Http::fake(['https://worker.example/preview' => function ($request) {
+            $this->assertStringNotContainsString('Alicia', $request->body());
+            $this->assertStringNotContainsString('59178887777', $request->body());
+            $this->internal([
+                'action' => 'simulation_tools', 'simulation_id' => $request['simulation_id'],
+                'lease' => (string) Str::uuid(), 'topics' => ['direccion'],
+            ])->assertOk()->assertSee('Calle de prueba 123');
+            return Http::response(['result' => [
+                'used_ai' => true, 'topics' => ['direccion'], 'tone' => 'directo', 'tools' => ['consultar_santidad'],
+                'usage' => [['neurons' => 2]],
+            ]]);
+        }]);
+        $this->authenticate(1);
+        $this->postJson('/api/support/ai/preview', [
+            'session_id' => (string) Str::uuid(), 'use_ai' => true,
+            'question' => 'Dirección de Central. Soy Alicia 59178887777.',
+        ])->assertOk()->assertJsonPath('engine', 'ai')->assertJsonPath('usage.0.neurons', 2)
+            ->assertSee('Calle de prueba 123');
+        $this->assertDatabaseCount('support_cases', 0);
+        $this->assertDatabaseCount('support_messages', 0);
+        Http::assertSentCount(1);
+    }
+
+    public function test_ai_draft_uses_verified_night_hours_and_remembers_the_recommended_branch(): void
+    {
+        $this->enableBot();
         $this->configureCloudflare();
         $this->authenticate(1);
-        Http::preventStrayRequests();
-        Http::fake(['https://api.cloudflare.com/*' => Http::sequence()
-            ->push(['success' => true, 'result' => ['response' => '']])
-            ->push([], 429)
-            ->push(['success' => true, 'result' => ['response' => 'OK']])]);
+        $this->travelTo(\Carbon\Carbon::parse('2026-11-25 03:00', 'America/La_Paz'));
+        DB::table('agencias')->where('id', 1)->update([
+            'direccion' => 'Calle Central 123',
+            'whatsapp_hours' => json_encode(['weekly' => array_fill(1, 7, [['start' => '20:00', 'end' => '06:00']])]),
+        ]);
+        Http::fake(['https://worker.example/preview' => function ($request) {
+            $topics = array_intersect($request['intents'], \App\Services\WhatsAppIntentDetector::OPERATIONAL);
+            $verified = $this->internal([
+                'action' => 'simulation_tools', 'simulation_id' => $request['simulation_id'],
+                'lease' => (string) Str::uuid(), 'topics' => array_values($topics),
+            ])->assertOk()->json('verified_facts');
+            if (isset($verified['atencion'])) {
+                $this->assertStringContainsString('03:00', $verified['atencion']);
+            }
+            $draft = "¡Hola! 😊\n" . implode("\n", array_map(fn ($key) => "[$key]", array_keys($verified)));
+            return Http::response(['result' => ['used_ai' => true, 'topics' => array_values($topics), 'draft' => $draft]]);
+        }]);
+        $session = ['session_id' => (string) Str::uuid(), 'use_ai' => true];
+        $this->postJson('/api/support/ai/preview', $session + ['question' => 'Ola aorita estan atendiendo?'])
+            ->assertOk()->assertJsonPath('ai_written', true)->assertSee('03:00')->assertSee('Calle Central')
+            ->assertDontSee('Norte');
+        $this->postJson('/api/support/ai/preview', $session + ['question' => '¿Atienden a las 3 am?'])
+            ->assertOk()->assertJsonPath('ai_written', true)->assertSee('Central')->assertSee('03:00')->assertDontSee('Norte');
+        $this->postJson('/api/support/ai/preview', $session + ['question' => '¿Y dónde queda?'])
+            ->assertOk()->assertJsonPath('ai_written', true)->assertSee('Calle Central')->assertDontSee('Norte');
+        $this->assertDatabaseCount('support_messages', 0);
+    }
 
-        $this->postJson('/api/support/ai/connection')->assertOk()->assertJsonPath('available', false);
-        $this->postJson('/api/support/ai/connection')->assertOk()->assertJsonPath('available', false);
-        $this->postJson('/api/support/ai/connection')->assertOk()->assertJsonPath('available', false);
-        $this->getJson('/api/support/ai')->assertOk()->assertJsonPath('invalid', 1)->assertJsonPath('errors', 1)
-            ->assertJsonPath('circuit_open', true);
-        Http::assertSentCount(2);
+    public function test_simulator_remembers_a_product_and_the_only_branch_with_stock(): void
+    {
+        $this->authenticate(1);
+        DB::table('agencias')->where('id', 1)->update(['horario' => '08:00 a 20:00']);
+        DB::table('products')->insert([
+            'nombre' => 'Shampoo de prueba', 'activo' => 'ACTIVO', 'whatsapp_classification' => 'non_regulated',
+            'cantidadSucursal1' => 4,
+        ]);
+        $session = ['session_id' => (string) Str::uuid(), 'use_ai' => false];
+        $route = '/api/support/ai/preview';
+        $this->postJson($route, $session + ['question' => '¿Tienen shampoo de prueba?'])->assertOk()->assertSee('Shampoo de prueba');
+        $this->postJson($route, $session + ['question' => '¿Cuánto cuesta?'])->assertOk()->assertSee('Shampoo de prueba');
+        $this->postJson($route, $session + ['question' => '¿En qué sucursal?'])->assertOk()->assertSee('Disponibilidad registrada en Central');
+        $this->postJson($route, $session + ['question' => '¿Hasta qué hora atienden ahí?'])->assertOk()
+            ->assertSee('Central')->assertSee('08:00 a 20:00')->assertDontSee('Norte');
+    }
 
-        $this->travel(2)->minutes();
-        $this->postJson('/api/support/ai/connection')->assertOk()->assertJsonPath('available', true);
-        Http::assertSentCount(3);
+    public function test_ai_draft_rejects_invented_facts_and_requires_all_verified_references(): void
+    {
+        $plan = ['indicator' => 'automatic', 'reply' => ['Horario verificado', 'conversation'],
+            'ai_facts' => ['horario' => '08:00 a 20:00', 'precio' => 'Bs 10,00']];
+        $draft = \App\Services\WhatsAppAiDraft::class;
+        $this->assertSame("Con gusto.\n08:00 a 20:00\nBs 10,00", $draft::render($plan, "Con gusto.\n[horario]\n[precio]"));
+        $this->assertSame("08:00 a 20:00\nBs 10,00", $draft::render($plan, "[horario]\n[precio]"));
+        foreach (["Con gusto.\n[horario]", "Con gusto.\n[horario]\nBs 999",
+            "Con gusto.\n[horario]\n[precio]\n[precio]", "Con gusto.\n[horario]\n[stock]"] as $invalid) {
+            $this->assertNull($draft::render($plan, $invalid));
+        }
+        $this->assertNull($draft::render(array_replace($plan, ['indicator' => 'human']), "Con gusto.\n[horario]\n[precio]"));
+        $this->assertSame($plan, $draft::apply($plan, "Con gusto.\n[horario]"));
+    }
+
+    public function test_typo_location_and_compact_open_fallback_remain_useful_without_worker(): void
+    {
+        $this->authenticate(1);
+        DB::table('agencias')->where('id', 1)->update(['direccion' => 'Calle ficticia 123']);
+        $route = '/api/support/ai/preview';
+        $session = ['session_id' => (string) Str::uuid(), 'use_ai' => false];
+        $this->postJson($route, $session + ['question' => 'hola dnde se encuentran='])->assertOk()
+            ->assertJsonPath('intents', ['direccion'])->assertSee('Calle ficticia 123');
+        $plan = ['indicator' => 'automatic', 'reply' => ['Directorio largo', 'conversation'], 'context' => [],
+            'ai_facts' => ['atencion' => 'Horario por confirmar.'], 'compact_fallback' => true];
+        $this->assertSame('Horario por confirmar.', \App\Services\WhatsAppAiDraft::apply($plan, null, true)['reply'][0]);
+    }
+
+    public function test_twenty_four_hour_question_handles_typo_reported_schedule_followup_and_exception(): void
+    {
+        $this->authenticate(1);
+        DB::table('agencias')->where('id', 1)->update([
+            'horario' => '24 Horas + Feriados', 'direccion' => 'Dirección ficticia Central',
+        ]);
+        DB::table('agencias')->where('id', 2)->update(['horario' => '08:00 a 20:00']);
+        $session = ['session_id' => (string) Str::uuid(), 'use_ai' => false];
+        $route = '/api/support/ai/preview';
+        $this->postJson($route, $session + ['question' => 'texto sin reconocer'])->assertOk();
+        $this->postJson($route, $session + ['question' => 'que farmacia atienes las 24 horas?'])->assertOk()
+            ->assertJsonPath('handoff', false)->assertJsonPath('intents', ['horario'])
+            ->assertSee('Central')->assertSee('horario habitual registrado')->assertDontSee('Norte');
+        $this->postJson($route, $session + ['question' => '¿Y dónde queda?'])->assertOk()
+            ->assertSee('Direcci')->assertSee('Central')->assertDontSee('Norte');
+        DB::table('agencias')->where('id', 1)->update(['whatsapp_hours' => json_encode([
+            'weekly' => array_fill(1, 7, [['start' => '00:00', 'end' => '00:00']]),
+            'exceptions' => [now('America/La_Paz')->toDateString() => []],
+        ])]);
+        $this->postJson($route, $session + ['question' => '¿Qué farmacia atiende las 24 horas?'])->assertOk()
+            ->assertJsonPath('handoff', false)->assertSee('no tengo una sucursal registrada');
+        $this->assertDatabaseCount('support_messages', 0);
+    }
+
+    public function test_promotions_inquiry_never_hands_off_filters_regulated_products_and_supports_natural_ai_writing(): void
+    {
+        $this->enableBot();
+        $this->configureCloudflare();
+        $this->authenticate(1);
+
+        Schema::create('categories', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->timestamps();
+        });
+        (require database_path('migrations/2026_09_08_000002_create_promotions_tables.php'))->up();
+        (require database_path('migrations/2026_09_08_000004_add_mostrar_en_ofertas_to_promotions_table.php'))->up();
+
+        // 1. With zero active promotions, «que promociones tienen?» must NOT hand off to human
+        $zeroSession = ['session_id' => (string) Str::uuid(), 'use_ai' => false];
+        $this->postJson('/api/support/ai/preview', $zeroSession + ['question' => 'que promociones tienen?'])
+            ->assertOk()
+            ->assertJsonPath('handoff', false)
+            ->assertSee('no tenemos promociones generales registradas');
+
+        // 2. Seed one authorized promotion and two restricted promotions (antibiotics category + prescription product)
+        DB::table('categories')->insert([
+            ['id' => 1, 'name' => 'Cuidado Personal'],
+            ['id' => 2, 'name' => 'Antibióticos Controlados'],
+        ]);
+        DB::table('products')->insert([
+            ['id' => 10, 'nombre' => 'Protector Solar FPS 50', 'activo' => 'ACTIVO', 'whatsapp_classification' => 'non_regulated', 'cantidadSucursal1' => 8, 'precio' => 85.00],
+            ['id' => 11, 'nombre' => 'Clonazepam 2mg', 'activo' => 'ACTIVO', 'whatsapp_classification' => 'controlled', 'cantidadSucursal1' => 10, 'precio' => 40.00],
+        ]);
+        DB::table('promotions')->insert([
+            [
+                'id' => 1, 'nombre' => 'Semana Derma', 'descripcion' => 'Descuento en protectores solares',
+                'porcentaje' => 20, 'alcance' => 'PRODUCTOS', 'category_id' => null,
+                'permanente' => true, 'activo' => true, 'todas_agencias' => true,
+                'canal_fisico' => true, 'canal_web' => true, 'canal_app' => true, 'mostrar_en_ofertas' => true,
+            ],
+            [
+                'id' => 2, 'nombre' => 'Promo Antibióticos', 'descripcion' => 'Restringida',
+                'porcentaje' => 30, 'alcance' => 'CATEGORIA', 'category_id' => 2,
+                'permanente' => true, 'activo' => true, 'todas_agencias' => true,
+                'canal_fisico' => true, 'canal_web' => true, 'canal_app' => true, 'mostrar_en_ofertas' => true,
+            ],
+            [
+                'id' => 3, 'nombre' => 'Promo Controlados', 'descripcion' => 'Restringida',
+                'porcentaje' => 25, 'alcance' => 'PRODUCTOS', 'category_id' => null,
+                'permanente' => true, 'activo' => true, 'todas_agencias' => true,
+                'canal_fisico' => true, 'canal_web' => true, 'canal_app' => true, 'mostrar_en_ofertas' => true,
+            ],
+        ]);
+        DB::table('promotion_product')->insert([
+            ['promotion_id' => 1, 'product_id' => 10],
+            ['promotion_id' => 3, 'product_id' => 11],
+        ]);
+
+        Http::fake(['https://worker.example/preview' => function ($request) {
+            $toolsResp = $this->internal([
+                'action' => 'simulation_tools',
+                'simulation_id' => $request['simulation_id'],
+                'lease' => (string) Str::uuid(),
+                'tool_calls' => [['name' => 'consultar_promociones', 'arguments' => []]],
+                'report_usage' => ['call_id' => $request['initial_call'], 'usage' => ['neurons' => 3]],
+                'reserve_draft' => true,
+            ])->assertOk()->json();
+
+            $this->assertSame(1, $toolsResp['tool_results']['promociones']['total_vigentes']);
+            $this->assertSame('Semana Derma', $toolsResp['tool_results']['promociones']['lista'][0]['nombre']);
+            $this->assertNotEmpty($toolsResp['draft_call']);
+
+            return Http::response(['result' => [
+                'protocol' => 3,
+                'used_ai' => true,
+                'topics' => ['promociones'],
+                'tool_calls' => [['name' => 'consultar_promociones', 'arguments' => []]],
+                'tools' => ['consultar_promociones'],
+                'draft' => "¡Hola! 😊 Actualmente contamos con la promoción *Semana Derma*, que tiene un *20%* de descuento en Protector Solar FPS 50 en todas nuestras sucursales.\n¿Te gustaría consultar disponibilidad o precio en alguna sucursal en especial?",
+                'unreported_usage' => [['call_id' => $toolsResp['draft_call'], 'usage' => ['neurons' => 4]]],
+                'usage' => [['neurons' => 3], ['neurons' => 4]],
+            ]]);
+        }]);
+
+        $aiSession = ['session_id' => (string) Str::uuid(), 'use_ai' => true];
+        $res = $this->postJson('/api/support/ai/preview', $aiSession + ['question' => 'que promociones tienen?'])
+            ->assertOk()
+            ->assertJsonPath('engine', 'ai')
+            ->assertJsonPath('ai_written', true)
+            ->assertJsonPath('handoff', false)
+            ->assertJsonPath('draft_reason', null)
+            ->assertSee('Semana Derma')
+            ->assertSee('20%')
+            ->assertDontSee('Clonazepam')
+            ->assertDontSee('Antibióticos');
+
+        $this->assertSame(['consultar_promociones'], $res->json('tools'));
+    }
+
+    public function test_ai_first_multiturn_conversation_sanitizes_pii_tracks_memory_and_records_concrete_draft_failure_reasons(): void
+    {
+        $this->enableBot();
+        $this->configureCloudflare();
+        config(['services.whatsapp_webhook.catalog_price_channel' => 'physical']);
+        $this->authenticate(1);
+        $this->travelTo(\Carbon\Carbon::parse('2026-11-25 22:30', 'America/La_Paz'));
+
+        DB::table('agencias')->where('id', 1)->update([
+            'direccion' => 'Av. 6 de Octubre esq. Bolívar',
+            'whatsapp_hours' => json_encode(['weekly' => array_fill(1, 7, [['start' => '08:00', 'end' => '20:00']])]),
+        ]);
+        DB::table('products')->insert([
+            'id' => 20, 'nombre' => 'Crema Hidratante Nivea 200ml', 'marca' => 'Nivea',
+            'activo' => 'ACTIVO', 'whatsapp_classification' => 'non_regulated',
+            'cantidadSucursal1' => 5, 'precio' => 42.50,
+        ]);
+
+        $turnNumber = 0;
+        Http::fake(['https://worker.example/preview' => function ($request) use (&$turnNumber) {
+            $turnNumber++;
+            // Verify PII sanitization while keeping commercial phrasing intact
+            $this->assertStringNotContainsString('Roberto', $request->body());
+            $this->assertStringNotContainsString('59172345678', $request->body());
+            $this->assertStringNotContainsString('roberto@correo.bo', $request->body());
+
+            if ($turnNumber === 1) {
+                $this->assertStringContainsString('crema hidratante', strtolower($request['message']));
+                $this->internal([
+                    'action' => 'simulation_tools',
+                    'simulation_id' => $request['simulation_id'],
+                    'lease' => (string) Str::uuid(),
+                    'tool_calls' => [['name' => 'consultar_productos', 'arguments' => ['busqueda' => 'crema hidratante nivea', 'sucursal' => 'Central', 'incluir_precio' => true]]],
+                ])->assertOk();
+                return Http::response(['result' => [
+                    'protocol' => 3,
+                    'used_ai' => true,
+                    'tool_calls' => [['name' => 'consultar_productos', 'arguments' => ['busqueda' => 'crema hidratante nivea', 'sucursal' => 'Central', 'incluir_precio' => true]]],
+                    'tools' => ['consultar_productos'],
+                    'draft' => '¡Buenas noches! Sí, en nuestra sucursal *Central* tenemos disponible la *Crema Hidratante Nivea 200ml* y su precio es de *Bs 42,50*.',
+                ]]);
+            }
+
+            if ($turnNumber === 2) {
+                // Conversational history is passed on turn 2!
+                $this->assertNotEmpty($request['history']);
+                // Model hallucinates Bs 99.00 -> Laravel deterministic grounding must reject with concrete reason
+                return Http::response(['result' => [
+                    'protocol' => 3,
+                    'used_ai' => true,
+                    'tool_calls' => [['name' => 'consultar_productos', 'arguments' => ['busqueda' => 'crema hidratante nivea', 'sucursal' => 'Central', 'incluir_precio' => true]]],
+                    'tools' => ['consultar_productos'],
+                    'draft' => 'Claro, la Crema Hidratante Nivea cuesta Bs 99,00 en Central.',
+                ]]);
+            }
+
+            // Turn 3: Central is closed at 22:30 (closes at 20:00), model falsely claims it is open now
+            return Http::response(['result' => [
+                'protocol' => 3,
+                'used_ai' => true,
+                'tool_calls' => [['name' => 'consultar_sucursales', 'arguments' => ['sucursal' => 'Central', 'solo_abiertas' => true]]],
+                'tools' => ['consultar_sucursales'],
+                'draft' => 'Sí, nuestra sucursal Central está abierta en este momento de 08:00 a 20:00.',
+            ]]);
+        }]);
+
+        $session = ['session_id' => (string) Str::uuid(), 'use_ai' => true];
+
+        // Turn 1: Natural AI-written answer succeeds
+        $this->postJson('/api/support/ai/preview', $session + [
+            'question' => 'Hola soy Roberto 59172345678 roberto@correo.bo tienen crema hidratante nivea en central y cuanto sale?',
+        ])->assertOk()
+            ->assertJsonPath('engine', 'ai')
+            ->assertJsonPath('ai_written', true)
+            ->assertJsonPath('draft_reason', null)
+            ->assertSee('Bs 42,50');
+
+        // Turn 2: Hallucinated price rejected with concrete draft_reason = invented_price_or_number, safe fallback used
+        $this->postJson('/api/support/ai/preview', $session + [
+            'question' => 'me confirmas el precio porfa?',
+        ])->assertOk()
+            ->assertJsonPath('engine', 'ai')
+            ->assertJsonPath('ai_written', false)
+            ->assertJsonPath('draft_reason', 'invented_price_or_number')
+            ->assertSee('42,50')
+            ->assertDontSee('99,00');
+
+        // Turn 3: Contradicting Bolivia closed status rejected with concrete draft_reason = contradicts_open_status
+        $turn3 = $this->postJson('/api/support/ai/preview', $session + [
+            'question' => 'y esta abierta ahorita esa sucursal?',
+        ])->assertOk()
+            ->assertJsonPath('engine', 'ai')
+            ->assertJsonPath('ai_written', false)
+            ->assertJsonPath('draft_reason', 'contradicts_open_status');
+        $this->assertStringContainsString('El horario no indica atención a las 22:30', $turn3->json('replies.0.text'));
+
+        // Turn 4: Pharmaceutical / clinical query is intercepted locally without calling Cloudflare
+        $sentBefore = count(Http::recorded());
+        $this->postJson('/api/support/ai/preview', $session + [
+            'question' => 'tengo infeccion fuerte que antibiotico puedo tomar cada 8 horas?',
+        ])->assertOk()
+            ->assertJsonPath('engine', 'traditional')
+            ->assertJsonPath('reason', 'clinical_or_handoff_policy')
+            ->assertJsonPath('handoff', true);
+        $this->assertCount($sentBefore, Http::recorded());
+    }
+
+    public function test_assistant_prune_cleans_expired_nonces_old_calls_and_completed_events(): void
+    {
+        $expiredNonce = (string) Str::uuid();
+        $activeNonce = (string) Str::uuid();
+        DB::table('whatsapp_ai_nonces')->insert([
+            ['id' => $expiredNonce, 'expires_at' => now()->subMinute()],
+            ['id' => $activeNonce, 'expires_at' => now()->addMinutes(5)],
+        ]);
+        DB::table('whatsapp_ai_calls')->insert([
+            ['id' => (string) Str::uuid(), 'event_id' => null, 'day' => now()->subDays(10)->toDateString(), 'reserved' => 10, 'reported' => true, 'created_at' => now()->subDays(10), 'updated_at' => now()->subDays(10)],
+            ['id' => (string) Str::uuid(), 'event_id' => null, 'day' => now()->toDateString(), 'reserved' => 10, 'reported' => true, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+        $case = SupportCase::create(['customer_name' => 'Cliente', 'source' => 'whatsapp', 'status' => 'pending', 'mode' => 'bot']);
+        $msg1 = $case->messages()->create(['author' => 'customer', 'text' => 'Uno']);
+        $msg2 = $case->messages()->create(['author' => 'customer', 'text' => 'Dos']);
+        DB::table('whatsapp_ai_events')->insert([
+            ['id' => (string) Str::uuid(), 'case_id' => $case->id, 'message_id' => $msg1->id, 'state' => 'completed', 'created_at' => now()->subDays(10), 'updated_at' => now()->subDays(10)],
+            ['id' => (string) Str::uuid(), 'case_id' => $case->id, 'message_id' => $msg2->id, 'state' => 'completed', 'created_at' => now()->subHours(2), 'updated_at' => now()->subHours(2)],
+        ]);
+
+        $this->artisan('whatsapp:assistant prune')->assertSuccessful();
+
+        $this->assertDatabaseMissing('whatsapp_ai_nonces', ['id' => $expiredNonce]);
+        $this->assertDatabaseHas('whatsapp_ai_nonces', ['id' => $activeNonce]);
+        $this->assertDatabaseCount('whatsapp_ai_calls', 1);
+        $this->assertDatabaseCount('whatsapp_ai_events', 1);
+    }
+
+    public function test_open_now_lists_all_open_branches_with_bolivia_day_and_product_availability_offers_interactive_branch_menu_without_unasked_price(): void
+    {
+        $this->enableBot();
+        config(['services.whatsapp_webhook.catalog_price_channel' => 'physical']);
+        $this->authenticate(1);
+        $this->travelTo(\Carbon\Carbon::parse('2026-11-25 18:29', 'America/La_Paz'));
+
+        DB::table('agencias')->where('id', 1)->update([
+            'nombre' => 'CASA MATRIZ - VELASCO',
+            'direccion' => 'Velazco Galvarro Nº 2246',
+            'whatsapp_hours' => json_encode(['weekly' => array_fill(1, 7, [['start' => '00:00', 'end' => '24:00']])]),
+        ]);
+        DB::table('agencias')->where('id', 2)->update([
+            'nombre' => 'EX TERMINAL',
+            'direccion' => 'Rodriguez Nº 15',
+            'whatsapp_hours' => json_encode(['weekly' => array_fill(1, 7, [['start' => '08:00', 'end' => '22:00']])]),
+        ]);
+        Schema::table('products', function (Blueprint $table) {
+            $table->integer('cantidadSucursal2')->nullable();
+        });
+        DB::table('products')->insert([
+            'id' => 30, 'nombre' => 'Antigripal LCH Día y Noche', 'marca' => 'LCH',
+            'activo' => 'ACTIVO', 'whatsapp_classification' => 'otc',
+            'cantidadSucursal1' => 10, 'cantidadSucursal2' => 4, 'precio' => 14.34,
+        ]);
+
+        $session = ['session_id' => (string) Str::uuid(), 'use_ai' => false];
+
+        // 1. Open now -> lists BOTH branches + weekday/time in Bolivia
+        $openRes = $this->postJson('/api/support/ai/preview', $session + ['question' => 'esta abierto ahora?'])
+            ->assertOk()
+            ->assertJsonPath('handoff', false);
+        $openText = $openRes->json('replies.0.text');
+        $this->assertStringContainsString('miércoles 6:29 p. m.', $openText);
+        $this->assertStringContainsString('CASA MATRIZ - VELASCO', $openText);
+        $this->assertStringContainsString('EX TERMINAL', $openText);
+
+        // 2. Next turn asks availability without branch -> does NOT stick to Casa Matriz, does NOT leak unrequested Bs 14.30, attaches interactive buttons
+        $availRes = $this->postJson('/api/support/ai/preview', $session + ['question' => 'hay antigripal?'])
+            ->assertOk()
+            ->assertJsonPath('handoff', false);
+        $availText = $availRes->json('replies.0.text');
+        $interactive = $availRes->json('replies.0.interactive');
+        $this->assertStringContainsString('Antigripal LCH Día y Noche', $availText);
+        $this->assertStringNotContainsString('Bs', $availText);
+        $this->assertSame('button', $interactive['type']);
+        $this->assertCount(2, $interactive['action']['buttons']);
+
+        // 2b. Even if the LLM guesses a branch in tool_calls when the customer did not name one, toolkit must preserve interactive branch selection
+        $hallucinatedBranchTk = app(\App\Services\WhatsAppAiToolkit::class)->run(
+            new SupportCase(['mode' => 'bot']),
+            'hola hay antigripal lch?',
+            null, null,
+            [['name' => 'consultar_productos', 'arguments' => ['busqueda' => 'antigripal lch', 'sucursal' => 'CASA MATRIZ - VELASCO']]]
+        );
+        $this->assertTrue($hallucinatedBranchTk['can_write']);
+        $this->assertNotEmpty($hallucinatedBranchTk['plan']['reply'][2]);
+        $this->assertSame('sucursal', $hallucinatedBranchTk['tool_results']['consulta_productos']['requiere_aclaracion']);
+
+        // 3. Selecting EX TERMINAL via interactive button shows availability + branch address, still no unrequested price
+        $chosenRes = $this->postJson('/api/support/ai/preview', $session + [
+            'question' => 'EX TERMINAL',
+            'choice' => 'support:branch:2',
+        ])->assertOk();
+        $chosenText = $chosenRes->json('replies.0.text');
+        $this->assertStringContainsString('EX TERMINAL', $chosenText);
+        $this->assertStringContainsString('Rodriguez Nº 15', $chosenText);
+        $this->assertStringContainsString('disponibilidad', strtolower($chosenText));
+        $this->assertStringNotContainsString('Bs', $chosenText);
+
+        // 4. Follow-up with typo ("si dime precio a cuento esta") keeps EX TERMINAL + Antigripal and quotes Bs 14,30
+        $priceRes = $this->postJson('/api/support/ai/preview', $session + [
+            'question' => 'si dime precio a cuento esta',
+        ])->assertOk();
+        $this->assertStringContainsString('Antigripal LCH Día y Noche', $priceRes->json('replies.0.text'));
+        $this->assertStringContainsString('EX TERMINAL', $priceRes->json('replies.0.text'));
+        $this->assertStringContainsString('Bs 14,34', $priceRes->json('replies.0.text'));
+    }
+
+    public function test_authorized_product_attaches_image_in_simulator_and_whatsapp_cloud_api(): void
+    {
+        $this->enableBot();
+        $this->authenticate(1);
+        Schema::table('products', function (Blueprint $table) {
+            $table->string('imagen')->nullable();
+        });
+        DB::table('products')->insert([
+            'id' => 45, 'nombre' => 'Protector Labial Hidratante', 'marca' => 'Nivea',
+            'activo' => 'ACTIVO', 'whatsapp_classification' => 'non_regulated',
+            'cantidadSucursal1' => 6, 'imagen' => 'https://santidad.example/images/labial.jpg',
+        ]);
+
+        // 1. Simulator returns product image URL on both interactive selector and single-branch confirmation
+        $session = ['session_id' => (string) Str::uuid(), 'use_ai' => false];
+        $this->postJson('/api/support/ai/preview', $session + ['question' => 'tienen protector labial?'])
+            ->assertOk()
+            ->assertJsonPath('replies.0.image', 'https://santidad.example/images/labial.jpg');
+
+        // 2. WhatsApp Cloud API attaches image header on interactive buttons
+        $this->postWhatsAppText('wamid.img.btn', '¿Tienen protector labial?')->assertOk();
+        Http::assertSent(fn ($req) => $req['type'] === 'interactive'
+            && ($req['interactive']['header']['image']['link'] ?? null) === 'https://santidad.example/images/labial.jpg');
+
+        // 3. Direct single-branch product reply sends WhatsApp image message with caption
+        $this->postWhatsAppText('wamid.img.direct', '¿Tienen protector labial en Central?')->assertOk();
+        Http::assertSent(fn ($req) => $req['type'] === 'image'
+            && ($req['image']['link'] ?? null) === 'https://santidad.example/images/labial.jpg'
+            && str_contains($req['image']['caption'] ?? '', 'Protector Labial Hidratante'));
+
+        // 4. Conversational memory question ("que producto te pregunte?") keeps product focus and rejects gibberish/omitted prices
+        $this->postJson('/api/support/ai/preview', $session + ['question' => 'que producto te pregunte?'])
+            ->assertOk()
+            ->assertSee('Protector Labial Hidratante');
+
+        $draftClass = \App\Services\WhatsAppAiDraft::class;
+        $g = ['product_tokens' => ['protector', 'labial'], 'requires_product_mention' => true, 'requires_price_bs' => true, 'prices' => [14.3], 'price_allowed' => true, 'stock_branch_tokens' => ['velasco', 'mabel']];
+        $this->assertSame('missing_product_detail', $draftClass::validateProse('CANTO 14,30', $g)['reason']);
+        $this->assertSame('banned_bot_phrase', $draftClass::validateProse('Hola, soy el asistente virtual de Farmacias Santidad Divina.', $g)['reason']);
+        $this->assertSame('missing_branch_detail', $draftClass::validateProse('Tenemos Protector Labial por Bs 14,30 en Velasco.', $g)['reason']);
+        $this->assertSame('missing_price_or_currency', $draftClass::validateProse('Confirma si estás interesado en Protector Labial y te proporcionaremos el precio exacto.', $g)['reason']);
+    }
+
+    public function test_direct_ai_tools_bypass_dia_y_noche_schedule_trap_and_enforce_exact_price_on_confirmations(): void
+    {
+        $this->enableBot();
+        config(['services.whatsapp_webhook.catalog_price_channel' => 'physical']);
+        $this->authenticate(1);
+
+        DB::table('agencias')->where('id', 1)->update([
+            'nombre' => 'CASA MATRIZ - VELASCO',
+            'direccion' => 'Velazco Galvarro Nº 2246',
+            'whatsapp_hours' => json_encode(['weekly' => array_fill(1, 7, [['start' => '00:00', 'end' => '24:00']])]),
+        ]);
+        DB::table('agencias')->where('id', 2)->update([
+            'nombre' => 'SANTIDAD DIVINA II (PARQUE DE LA UNION)',
+            'direccion' => 'Rodriguez Nº 526',
+            'whatsapp_hours' => json_encode(['weekly' => array_fill(1, 7, [['start' => '08:00', 'end' => '22:00']])]),
+        ]);
+        Schema::table('products', function (Blueprint $table) {
+            $table->integer('cantidadSucursal2')->nullable();
+        });
+        DB::table('products')->insert([
+            'id' => 31, 'nombre' => 'ANTIGRIPAL LCH DIA Y NOCHE TRAT. X COMP.', 'marca' => 'LCH',
+            'activo' => 'ACTIVO', 'whatsapp_classification' => 'otc',
+            'cantidadSucursal1' => 10, 'cantidadSucursal2' => 5, 'precio' => 14.30,
+        ]);
+
+        $case = new SupportCase(['mode' => 'bot']);
+        $case->whatsapp_context = [
+            'product_id' => 31,
+            'branch_id' => 2,
+            'branch_confirmed' => true,
+            'intents' => ['precio'],
+        ];
+        $case->whatsapp_context_expires_at = now()->addMinutes(30);
+
+        $toolkit = app(\App\Services\WhatsAppAiToolkit::class);
+
+        // 1. Follow-up "si ese es el producto" with AI passing "antigripal LCH dia y noche" MUST NOT trigger Casa Matriz 24h!
+        $confirmTk = $toolkit->run($case, 'si ese es el producto', null, null, [[
+            'name' => 'consultar_productos',
+            'arguments' => ['busqueda' => 'antigripal LCH dia y noche', 'sucursal' => 'PARQUE DE LA UNION'],
+        ]]);
+        $this->assertFalse($confirmTk['handoff']);
+        $this->assertTrue($confirmTk['can_write']);
+        $this->assertSame('ANTIGRIPAL LCH DIA Y NOCHE TRAT. X COMP.', $confirmTk['tool_results']['consulta_productos']['producto']);
+        $this->assertSame('SANTIDAD DIVINA II (PARQUE DE LA UNION)', $confirmTk['tool_results']['consulta_productos']['sucursal']);
+        $this->assertSame('14,30', $confirmTk['tool_results']['consulta_productos']['precio_bs']);
+        $this->assertTrue($confirmTk['grounding']['requires_price_bs']);
+        $this->assertArrayNotHasKey('consulta_sucursales', $confirmTk['tool_results']);
+        $this->assertStringNotContainsString('CASA MATRIZ', $confirmTk['facts']);
+
+        // 2. Price follow-up "si dime el precio" keeps Parque de la Union + quotes Bs 14,30 and rejects evasive drafts
+        $priceTk = $toolkit->run($case, 'si dime el precio', null, null, [[
+            'name' => 'consultar_productos',
+            'arguments' => ['busqueda' => 'antigripal LCH dia y noche', 'incluir_precio' => true],
+        ]]);
+        $this->assertSame('14,30', $priceTk['tool_results']['consulta_productos']['precio_bs']);
+        $this->assertSame('missing_price_or_currency', \App\Services\WhatsAppAiDraft::validateProse(
+            'Te agradeceríamos que confirmaras si estás interesado en comprar antigripal LCH para día y noche.',
+            $priceTk['grounding']
+        )['reason']);
+        $this->assertTrue(\App\Services\WhatsAppAiDraft::validateProse(
+            'En *SANTIDAD DIVINA II (PARQUE DE LA UNION)*, *ANTIGRIPAL LCH DIA Y NOCHE TRAT. X COMP.* está disponible y cuesta *Bs 14,30*.',
+            $priceTk['grounding']
+        )['ok']);
+
+        // 3. Traditional fallback also guards "antigripal lch dia y noche" against 24h false trigger
+        $plan = app(\App\Services\WhatsAppConversation::class)->plan(new SupportCase(['mode' => 'bot']), 'antigripal lch dia y noche', null);
+        $this->assertStringContainsString('ANTIGRIPAL LCH DIA Y NOCHE', $plan['reply'][0]);
+        $this->assertStringNotContainsString('cubre las 24 horas', $plan['reply'][0]);
+
+        // 4. Spanish date "25 de diciembre" resolves to current/upcoming year (2026) and corrects past LLM year 2023
+        $this->travelTo(\Carbon\Carbon::parse('2026-11-25 19:40', 'America/La_Paz'));
+        $holidayTk = $toolkit->run(new SupportCase(['mode' => 'bot']), 'atienden el dia feriando de 25 de diciembre?', null, null, [[
+            'name' => 'consultar_sucursales',
+            'arguments' => ['fecha' => '2023-12-25', 'incluir_horario' => true],
+        ]]);
+        $this->assertSame('25/12/2026', $holidayTk['tool_results']['consulta_sucursales']['fecha_evaluada']);
+        $this->assertStringContainsString('25/12/2026', $holidayTk['facts']);
+        $this->assertStringNotContainsString('2023', $holidayTk['facts']);
+
+        // 5. Reference to prior product without active product memory clarifies politely instead of handing off or showing branches
+        $noProdTk = $toolkit->run(new SupportCase(['mode' => 'bot']), 'precio de ese producto que te pregunte antes?', null, null, [[
+            'name' => 'consultar_productos',
+            'arguments' => ['incluir_precio' => true],
+        ]]);
+        $this->assertFalse($noProdTk['handoff']);
+        $this->assertSame('producto', $noProdTk['tool_results']['consulta_productos']['requiere_aclaracion']);
+
+        // 6. Help/capabilities question ("en que puedes ayudarmte?") lists pharmacy services
+        $helpPlan = app(\App\Services\WhatsAppConversation::class)->plan(new SupportCase(['mode' => 'bot']), 'en que puedes ayudarmte?', null);
+        $this->assertStringContainsString('Horarios y sucursales', $helpPlan['reply'][0]);
+
+        // 7. Contradictory "todas nuestras sucursales de Farmacias Santidad Divina están abiertas hasta las 24 horas" is blocked
+        $schedTk = $toolkit->run(new SupportCase(['mode' => 'bot']), 'hasta que hora atienden?', null, null, [[
+            'name' => 'consultar_sucursales',
+            'arguments' => ['incluir_horario' => true],
+        ]]);
+        $this->assertSame('contradicts_schedule_scope', \App\Services\WhatsAppAiDraft::validateProse(
+            "¡Buenas noches! Todas nuestras sucursales de Farmacias Santidad Divina están abiertas hasta las 24 horas.\n- CASA MATRIZ - VELASCO: 00:00 a 24:00",
+            $schedTk['grounding']
+        )['reason']);
+
+        // 8. Interactive branch menu omits redundant branch list from tool_results
+        $menuTk = $toolkit->run(new SupportCase(['mode' => 'bot']), 'tiene antigripla lch?', null, null, [[
+            'name' => 'consultar_productos',
+            'arguments' => ['busqueda' => 'antigripal lch'],
+        ]]);
+        $this->assertTrue($menuTk['tool_results']['consulta_productos']['menu_interactivo_adjunto']);
+        $this->assertArrayNotHasKey('detalle_sucursales_con_stock', $menuTk['tool_results']['consulta_productos']);
+        $this->assertArrayNotHasKey('sucursales_con_stock', $menuTk['tool_results']['consulta_productos']);
+
+        // 9. Unenabled/unlisted product ("tiene nutrilon 2?") shows 4 interactive options instead of immediate terse handoff
+        $nutriSession = ['session_id' => (string) Str::uuid(), 'use_ai' => false];
+        $nutriRes = $this->postJson('/api/support/ai/preview', $nutriSession + ['question' => 'tiene nutrilon 2?'])
+            ->assertOk()
+            ->assertJsonPath('handoff', false)
+            ->assertJsonPath('replies.0.interactive.type', 'list');
+        $this->assertStringContainsString('no tenemos habilitada la respuesta automática', $nutriRes->json('replies.0.text'));
+        $rows = collect($nutriRes->json('replies.0.interactive.action.sections.0.rows'))->pluck('id')->all();
+        $this->assertSame([
+            'support:product:pharmacist',
+            'support:product:branches',
+            'support:product:hours',
+            'support:product:promotions',
+        ], $rows);
+
+        // Selecting "Ver horarios" keeps bot alive; selecting "Profesional Farmacéutico" hands off cleanly
+        $this->postJson('/api/support/ai/preview', $nutriSession + [
+            'question' => 'Ver horarios',
+            'choice' => 'support:product:hours',
+        ])->assertOk()->assertJsonPath('handoff', false)->assertSee('horarios');
+
+        $pharmaRes = $this->postJson('/api/support/ai/preview', $nutriSession + [
+            'question' => 'Profesional Farmacéutico',
+            'choice' => 'support:product:pharmacist',
+        ])->assertOk()->assertJsonPath('handoff', true);
+        $this->assertStringContainsString('Profesional Farmacéutico', $pharmaRes->json('replies.0.text'));
+
+        // 10. Greeting ("hola") shows suggestion buttons even mid-conversation and works as non-blocking suggestions
+        $greetSession = ['session_id' => (string) Str::uuid(), 'use_ai' => false];
+        $greetRes = $this->postJson('/api/support/ai/preview', $greetSession + ['question' => 'hola'])
+            ->assertOk()
+            ->assertJsonPath('handoff', false)
+            ->assertJsonPath('replies.0.interactive.type', 'list');
+        $this->assertSame(
+            ['support:greet:branches', 'support:greet:hours', 'support:greet:products', 'support:greet:complaints'],
+            collect($greetRes->json('replies.0.interactive.action.sections.0.rows'))->pluck('id')->all()
+        );
+        // Customer can ignore suggestions and ask freely, then say "buenas tardes" again and get the suggestions again
+        $this->postJson('/api/support/ai/preview', $greetSession + ['question' => 'tiene antigripla lch?'])
+            ->assertOk()->assertJsonPath('handoff', false);
+        $greetAgain = $this->postJson('/api/support/ai/preview', $greetSession + ['question' => 'buenas tardes'])
+            ->assertOk()->assertJsonPath('replies.0.interactive.type', 'list');
+        $this->assertStringContainsString('¿En qué podemos ayudarte?', $greetAgain->json('replies.0.text'));
+        $this->postJson('/api/support/ai/preview', $greetSession + ['question' => 'Ver sucursales', 'choice' => 'support:greet:branches'])
+            ->assertOk()->assertJsonPath('handoff', false)->assertSee('CASA MATRIZ - VELASCO');
+        $this->postJson('/api/support/ai/preview', $greetSession + ['question' => 'Horarios de atención', 'choice' => 'support:greet:hours'])
+            ->assertOk()->assertJsonPath('handoff', false);
+        $this->postJson('/api/support/ai/preview', $greetSession + ['question' => 'Reclamos', 'choice' => 'support:greet:complaints'])
+            ->assertOk()->assertJsonPath('handoff', true);
+    }
+
+    public function test_mixed_branch_hallucination_like_mabel_velasco_is_rejected(): void
+    {
+        $this->enableBot();
+        DB::table('agencias')->where('id', 1)->update(['nombre' => 'CASA MATRIZ - VELASCO']);
+        DB::table('agencias')->where('id', 2)->update([
+            'nombre' => 'FARMACIA MABEL', 'status' => 'ACTIVO', 'direccion' => 'San Felipe Nº 500',
+            'whatsapp_hours' => json_encode(['weekly' => array_fill(1, 7, [['start' => '08:00', 'end' => '23:00']])]),
+        ]);
+
+        $toolkit = app(\App\Services\WhatsAppAiToolkit::class);
+        $mabelTk = $toolkit->run(new SupportCase(['mode' => 'bot']), 'y de mabel?', null, null, [[
+            'name' => 'consultar_sucursales',
+            'arguments' => ['sucursal' => 'FARMACIA MABEL', 'incluir_horario' => true],
+        ]]);
+        $this->assertContains('velasco', $mabelTk['grounding']['forbidden_branch_tokens']);
+        $this->assertSame('off_topic_reply', \App\Services\WhatsAppAiDraft::validateProse(
+            'FARMACIA MABEL - VELASCO: Nuestro horario de hoy es 08:00 a 23:00 en San Felipe Nº 500.',
+            $mabelTk['grounding']
+        )['reason']);
+        $this->assertTrue(\App\Services\WhatsAppAiDraft::validateProse(
+            'En *FARMACIA MABEL* (San Felipe Nº 500), el horario de hoy es *08:00 a 23:00*.',
+            $mabelTk['grounding']
+        )['ok']);
+
+        // Direct product ask without mentioning "presentación" + 2-product interactive selection
+        $this->authenticate(1);
+        DB::table('products')->insert([
+            ['id' => 61, 'nombre' => 'Protector Umbrella 100 ml', 'marca' => 'Umbrella', 'activo' => 'ACTIVO', 'whatsapp_classification' => 'non_regulated', 'cantidadSucursal1' => 5],
+            ['id' => 62, 'nombre' => 'Protector Umbrella 50 ml', 'marca' => 'Umbrella', 'activo' => 'ACTIVO', 'whatsapp_classification' => 'non_regulated', 'cantidadSucursal1' => 5],
+        ]);
+        $prodSession = ['session_id' => (string) Str::uuid(), 'use_ai' => false];
+        $askProd = $this->postJson('/api/support/ai/preview', $prodSession + [
+            'question' => 'Consultar productos',
+            'choice' => 'support:greet:products',
+        ])->assertOk()->assertJsonPath('handoff', false);
+        $this->assertStringContainsString('qué producto estás buscando?', strtolower($askProd->json('replies.0.text')));
+        $this->assertStringNotContainsString('presentación', strtolower($askProd->json('replies.0.text')));
+
+        $twoMatches = $this->postJson('/api/support/ai/preview', $prodSession + ['question' => 'umbrella en mabel'])
+            ->assertOk()
+            ->assertJsonPath('replies.0.interactive.type', 'list');
+        $this->assertSame(
+            ['support:prod:61', 'support:prod:62'],
+            collect($twoMatches->json('replies.0.interactive.action.sections.0.rows'))->pluck('id')->all()
+        );
+
+        $pickedProd = $this->postJson('/api/support/ai/preview', $prodSession + [
+            'question' => 'Protector Umbrella 50 ml',
+            'choice' => 'support:prod:62',
+        ])->assertOk();
+        $this->assertStringContainsString('Protector Umbrella 50 ml', $pickedProd->json('replies.0.text'));
+        $this->assertStringContainsString('FARMACIA MABEL', $pickedProd->json('replies.0.text'));
+
+        // Warm greeting buttons + AI drafting enabled on informational button clicks
+        $this->configureCloudflare();
+        Http::fake(['https://worker.example/preview' => Http::response(['result' => [
+            'protocol' => 3,
+            'used_ai' => true,
+            'tool_calls' => [['name' => 'consultar_sucursales', 'arguments' => ['incluir_direccion' => true, 'incluir_horario' => true]]],
+            'tools' => ['consultar_sucursales', 'redactar_respuesta'],
+            'draft' => '¡Con gusto! 😊 Aquí tienes nuestras sucursales: *CASA MATRIZ - VELASCO* (00:00 a 24:00) y *FARMACIA MABEL* (08:00 a 23:00). ¿En qué más puedo ayudarte?',
+        ]])]);
+        $aiBtnSession = ['session_id' => (string) Str::uuid(), 'use_ai' => true];
+        $this->postJson('/api/support/ai/preview', $aiBtnSession + [
+            'question' => 'Ver sucursales',
+            'choice' => 'support:greet:branches',
+        ])->assertOk()->assertJsonPath('engine', 'ai')->assertJsonPath('ai_written', true);
+
+        // Symptom queries ("tengo tos", "ayuda para fiebre") hand off to Profesional Farmacéutico;
+        // daytime leaves branch unassigned for admin routing, whereas 22:00-08:00 assigns 24h branch directly
+        DB::table('agencias')->where('id', 1)->update([
+            'whatsapp_hours' => json_encode(['weekly' => array_fill(1, 7, [['start' => '00:00', 'end' => '24:00']])]),
+        ]);
+        $this->travelTo(\Carbon\Carbon::parse('2026-11-25 18:00', 'America/La_Paz'));
+        $dayRes = $this->postJson('/api/support/ai/preview', ['session_id' => (string) Str::uuid(), 'use_ai' => true, 'question' => 'tengo tos'])
+            ->assertOk()->assertJsonPath('engine', 'traditional')->assertJsonPath('handoff', true);
+        $this->assertStringContainsString('Profesional Farmacéutico', $dayRes->json('replies.0.text'));
+        $this->assertStringNotContainsString('24 horas', $dayRes->json('replies.0.text'));
+
+        $this->travelTo(\Carbon\Carbon::parse('2026-11-25 22:30', 'America/La_Paz'));
+        $this->postWhatsAppText('wamid.cough.night', 'necesito ayuda para fiebre')->assertOk();
+        $this->assertDatabaseHas('support_cases', [
+            'agencia_id' => 1,
+            'mode' => 'manual',
+            'whatsapp_handoff_reason' => 'Solicitó orientación farmacéutica',
+        ]);
+        $this->assertStringContainsString('CASA MATRIZ - VELASCO', $this->lastBotText());
+
+        // Typo "hola estan atendiento hoy ??" detects 'abierta' and greets warmly with Bolivia day/time status
+        $this->travelTo(\Carbon\Carbon::parse('2026-11-25 21:05', 'America/La_Paz'));
+        $typoOpenTk = $toolkit->run(new SupportCase(['mode' => 'bot']), 'hola estan atendiento hoy ??', null, null, [[
+            'name' => 'consultar_sucursales',
+            'arguments' => ['incluir_horario' => true],
+        ]]);
+        $this->assertStringContainsString('miércoles 9:05 p. m.', $typoOpenTk['facts']);
+        $this->assertStringContainsString('En horario a las 21:05', $typoOpenTk['facts']);
+
+        // Invented branch names ("FARMACIA SANTIDAD DIVINA - CORDERO y MOLINA") on interactive menu are blocked
+        DB::table('products')->insert([
+            'id' => 63, 'nombre' => 'ANTIGRIPAL LCH DIA Y NOCHE TRAT. X COMP.', 'marca' => 'LCH',
+            'activo' => 'ACTIVO', 'whatsapp_classification' => 'otc', 'cantidadSucursal1' => 10, 'precio' => 14.30,
+        ]);
+        $interactiveProdTk = $toolkit->run(new SupportCase(['mode' => 'bot']), 'hola precio del antigripal lch', null, null, [[
+            'name' => 'consultar_productos',
+            'arguments' => ['busqueda' => 'antigripal lch', 'incluir_precio' => true],
+        ]]);
+        $this->assertTrue($interactiveProdTk['grounding']['forbid_branch_names']);
+        $this->assertSame('off_topic_reply', \App\Services\WhatsAppAiDraft::validateProse(
+            'ANTIGRIPAL LCH lo tenemos en FARMACIA MABEL y FARMACIA SANTIDAD DIVINA - CORDERO.',
+            $interactiveProdTk['grounding']
+        )['reason']);
+        $this->assertTrue(\App\Services\WhatsAppAiDraft::validateProse(
+            '¡Con gusto! Encontré *ANTIGRIPAL LCH DIA Y NOCHE TRAT. X COMP.*. Elige una sucursal en el menú de abajo para ver su disponibilidad, precio y dirección.',
+            $interactiveProdTk['grounding']
+        )['ok']);
+
+        // Address-only query ("donde se ubican?") excludes schedule hours even if AI sent incluir_horario=true
+        $addrOnlyTk = $toolkit->run(new SupportCase(['mode' => 'bot']), 'donde se ubican?', null, null, [[
+            'name' => 'consultar_sucursales',
+            'arguments' => ['incluir_direccion' => true, 'incluir_horario' => true],
+        ]]);
+        $this->assertSame(['direccion'], $addrOnlyTk['plan']['context']['intents']);
+        $this->assertArrayNotHasKey('ventanas_fecha', $addrOnlyTk['tool_results']['consulta_sucursales']['sucursales'][0]);
+        $this->assertArrayHasKey('direccion', $addrOnlyTk['tool_results']['consulta_sucursales']['sucursales'][0]);
+
+        // Prior branch hours question ("hasta que hora habra la central") must NOT lock a new product query ("tiene antigripal lch?") to Casa Matriz
+        $branchCase = new SupportCase(['mode' => 'bot']);
+        $branchCase->whatsapp_context = [
+            'branch_id' => 1,
+            'branch_confirmed' => true,
+            'intents' => ['horario'],
+        ];
+        $branchCase->whatsapp_context_expires_at = now()->addMinutes(30);
+        $newProdAfterBranchTk = $toolkit->run($branchCase, 'tiene antigripal lch?', null, null, [[
+            'name' => 'consultar_productos',
+            'arguments' => ['busqueda' => 'antigripal lch', 'sucursal' => 'CASA MATRIZ - VELASCO'],
+        ]]);
+        $this->assertTrue($newProdAfterBranchTk['tool_results']['consulta_productos']['menu_interactivo_adjunto']);
+        $this->assertArrayNotHasKey('sucursal', $newProdAfterBranchTk['tool_results']['consulta_productos']);
+        $this->assertNotEmpty($newProdAfterBranchTk['plan']['reply'][2]);
+
+        // Reservation query ("bueno y puedo hacer una reserva de un producto?") returns personalized pharmacist guidance + same 4-option interactive menu
+        $reservationCase = new SupportCase(['mode' => 'bot']);
+        $reservationCase->whatsapp_context = ['product_id' => 1, 'branch_id' => 1, 'branch_confirmed' => true];
+        $reservationCase->whatsapp_context_expires_at = now()->addMinutes(30);
+        $reservationTk = $toolkit->run($reservationCase, 'bueno y puedo hacer una reserva de un producto?', null, null, [[
+            'name' => 'consultar_productos',
+            'arguments' => ['busqueda' => 'reserva de un producto'],
+        ]]);
+        $this->assertFalse($reservationTk['handoff']);
+        $this->assertFalse($reservationTk['can_write']);
+        $this->assertStringContainsString('Profesional Farmacéutico', $reservationTk['plan']['reply'][0]);
+        $this->assertStringContainsString('reservas', $reservationTk['plan']['reply'][0]);
+        $this->assertStringNotContainsString('no tenemos habilitada la respuesta automática para este producto', $reservationTk['plan']['reply'][0]);
+        $reservationRows = $reservationTk['plan']['reply'][2]['action']['sections'][0]['rows'] ?? [];
+        $this->assertSame(
+            ['support:product:pharmacist', 'support:product:branches', 'support:product:hours', 'support:product:promotions'],
+            array_column($reservationRows, 'id')
+        );
+
+        // Local conversation plan also handles reservation questions with the same menu
+        $convReservation = app(\App\Services\WhatsAppConversation::class)->plan(
+            new SupportCase(['mode' => 'bot']),
+            'bueno y puedo hacer una reserva de un producto?',
+            null
+        );
+        $this->assertSame('waiting', $convReservation['indicator']);
+        $this->assertStringContainsString('Profesional Farmacéutico', $convReservation['reply'][0]);
+        $this->assertNotEmpty($convReservation['reply'][2]);
+    }
+
+    private function internal(array $data)
+    {
+        $path = '/api/internal/whatsapp-ai/execute';
+        $body = json_encode($data, JSON_UNESCAPED_UNICODE);
+        return $this->call('POST', $path, [], [], [],
+            $this->transformHeadersToServerVars(\App\Services\WhatsAppAiSignature::headers('POST', $path, $body)), $body);
     }
 
     private function configureCloudflare(): void
     {
+        \Illuminate\Support\Facades\Cache::forget('whatsapp-cloudflare-settings');
+        \Illuminate\Support\Facades\Cache::forget('whatsapp-cloudflare-circuit');
         config([
             'services.whatsapp_webhook.bot_enabled' => true, 'services.whatsapp_webhook.access_token' => 'fake-meta',
-            'services.whatsapp_ai.enabled' => true,
+            'services.whatsapp_ai.enabled' => true, 'services.whatsapp_ai.transport' => 'cloudflare_queue',
+            'services.whatsapp_ai.worker_url' => 'https://worker.example',
+            'services.whatsapp_ai.shared_secret' => str_repeat('s', 64),
             'services.whatsapp_ai.provider' => 'cloudflare', 'services.whatsapp_ai.model' => AIIntentService::MODELS[0],
-            'services.whatsapp_ai.account_id' => str_repeat('a', 32), 'services.whatsapp_ai.api_key' => 'fake-cloudflare',
         ]);
+    }
+
+    public function test_real_webhook_handles_new_interactive_choices_media_and_old_resolved_reopening(): void
+    {
+        $this->enableBot();
+        DB::table('agencias')->where('id', 1)->update([
+            'nombre' => 'CASA MATRIZ - VELASCO',
+            'direccion' => 'Velazco Galvarro Nº 2246',
+            'horario' => '24 horas',
+        ]);
+
+        // 1. Everyday greeting ("hola buen dia una consulta") triggers greeting menu instead of unknown fallback
+        $this->postWhatsAppText('wamid.colloq-greet', 'hola buen dia una consulta')->assertOk();
+        $this->assertStringContainsString('¿En qué podemos ayudarte?', $this->lastBotText());
+
+        // 2. Clicking support:greet:branches on real webhook is accepted (not dropped)
+        $this->postWhatsAppText('wamid.click-greet-branches', 'Ver sucursales', choice: 'support:greet:branches')->assertOk();
+        $this->assertStringContainsString('CASA MATRIZ - VELASCO', $this->lastBotText());
+
+        // 3. Sending a prescription photo (type=image) on real webhook stores message and hands off warmly to Pharmacist
+        $secret = 'whatsapp-test-secret';
+        $imgPayload = json_encode([
+            'object' => 'whatsapp_business_account',
+            'entry' => [['changes' => [[
+                'field' => 'messages',
+                'value' => [
+                    'metadata' => ['phone_number_id' => '123456789'],
+                    'contacts' => [['wa_id' => '59170000000', 'profile' => ['name' => 'Cliente de prueba']]],
+                    'messages' => [[
+                        'from' => '59170000000',
+                        'to' => '59170000001',
+                        'id' => 'wamid.rx-photo',
+                        'timestamp' => (string) now()->timestamp,
+                        'type' => 'image',
+                        'image' => ['id' => 'img-1', 'caption' => 'tienen esta receta?'],
+                    ]],
+                ],
+            ]]]],
+        ], JSON_THROW_ON_ERROR);
+        $this->call('POST', '/api/webhooks/whatsapp', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_HUB_SIGNATURE_256' => 'sha256=' . hash_hmac('sha256', $imgPayload, $secret),
+        ], $imgPayload)->assertOk();
+
+        $caseId = (int) DB::table('support_cases')->value('id');
+        $this->assertDatabaseHas('support_messages', [
+            'support_case_id' => $caseId,
+            'author' => 'customer',
+            'text' => '📷 Imagen recibida: tienen esta receta?',
+        ]);
+        $this->assertStringContainsString('¡Gracias por enviarnos tu imagen!', $this->lastBotText());
+        $this->assertStringContainsString('Profesional Farmacéutico', $this->lastBotText());
+        $this->assertSame('manual', DB::table('support_cases')->where('id', $caseId)->value('mode'));
+
+        // 4. Resolve case, wait >12 hours, customer writes again -> bot automatically welcomes them instead of staying mute
+        $this->authenticate(1);
+        $this->patchJson("/api/support/cases/$caseId", ['action' => 'resolve'])->assertOk();
+        $this->travel(13)->hours();
+        $this->postWhatsAppText('wamid.return-next-day', 'Hola buenas tardes')->assertOk();
+        $this->assertSame('bot', DB::table('support_cases')->where('id', $caseId)->value('mode'));
+        $this->assertStringContainsString('¿En qué podemos ayudarte?', $this->lastBotText());
+
+        // 5. WhatsAppAiDraft normalizes **double asterisks**, Markdown links, and allows "a las 7 sucursales"
+        $normalized = \App\Services\WhatsAppAiDraft::validateProse(
+            'En **CASA MATRIZ - VELASCO** atendemos de **00:00 a 24:00** y puedes acudir a las 7 sucursales. Mapa: [Ver ubicación](https://maps.example/central)',
+            [
+                'branch_tokens' => ['casa matriz', 'velasco'],
+                'requires_branch_mention' => true,
+                'hours' => [0, 12, 24],
+                'urls' => ['https://maps.example/central'],
+                'prices' => [],
+                'price_allowed' => false,
+                'percentages' => [],
+            ]
+        );
+        $this->assertTrue($normalized['ok']);
+        $this->assertStringContainsString('*CASA MATRIZ - VELASCO*', $normalized['text']);
+        $this->assertStringNotContainsString('**', $normalized['text']);
+        $this->assertStringContainsString('https://maps.example/central', $normalized['text']);
+        $this->assertStringNotContainsString('[Ver ubicación]', $normalized['text']);
+
+        // 6. Specific queried hour ("perfecto, y atienden a las 2 am=") sets es_momento_actual=false and rejects "en este momento (2:00 a. m.)"
+        $this->travelTo(\Carbon\Carbon::parse('2026-11-26 18:10', 'America/La_Paz'));
+        DB::table('agencias')->where('id', 1)->update([
+            'whatsapp_hours' => json_encode(['weekly' => array_fill(1, 7, [['start' => '00:00', 'end' => '24:00']])]),
+        ]);
+        $twoAmTk = app(\App\Services\WhatsAppAiToolkit::class)->run(
+            new SupportCase(['mode' => 'bot']),
+            'perfecto, y atienden a las 2 am=',
+            null,
+            null,
+            [['name' => 'consultar_sucursales', 'arguments' => ['hora' => '02:00', 'solo_abiertas' => true]]]
+        );
+        $this->assertFalse($twoAmTk['tool_results']['consulta_sucursales']['es_momento_actual']);
+        $this->assertFalse($twoAmTk['tool_results']['consulta_sucursales']['solo_abiertas_consultadas']);
+        $this->assertTrue($twoAmTk['grounding']['queried_specific_moment']);
+        $this->assertSame('contradicts_open_status', \App\Services\WhatsAppAiDraft::validateProse(
+            'Sí, en este momento (jueves 2:00 a. m.) nuestras sucursales están atendiendo: *CASA MATRIZ - VELASCO*: 00:00 a 24:00.',
+            $twoAmTk['grounding']
+        )['reason']);
+        $this->assertTrue(\App\Services\WhatsAppAiDraft::validateProse(
+            'Sí 😊, a las *2:00 a. m.* atiende nuestra sucursal de 24 horas *CASA MATRIZ - VELASCO* (ubicada en Velazco Galvarro Nº 2246). ¿Buscas algún producto en particular?',
+            $twoAmTk['grounding']
+        )['ok']);
+
+        // 7. Broad natural Spanish matrix: midnight/noon/word-hours, colloquial product prompts, delivery cost, invoice, returns, wholesale, multi-tool
+        $dir = app(\App\Services\WhatsAppBranchDirectory::class);
+        $lang = app(\App\Services\WhatsAppIntentDetector::class);
+        $conv = app(\App\Services\WhatsAppConversation::class);
+        $tk = app(\App\Services\WhatsAppAiToolkit::class);
+
+        $this->assertSame('00:00', $dir->when($lang->normalize('a las 12 de la noche atienden?'))[1]);
+        $this->assertSame('12:00', $dir->when($lang->normalize('a las 12 del mediodia atienden?'))[1]);
+        $this->assertSame('12:00', $dir->when($lang->normalize('al mediodia esta abierto?'))[1]);
+        $this->assertSame('00:00', $dir->when($lang->normalize('a medianoche esta abierto?'))[1]);
+        $this->assertSame('01:00', $dir->when($lang->normalize('a la una de la manana atienden?'))[1]);
+        $this->assertSame('22:00', $dir->when($lang->normalize('tipo diez de la noche que farmacia atiende?'))[1]);
+        $this->assertSame('02:00', $dir->when($lang->normalize('en la madrugada atienden?'))[1]);
+
+        // Colloquial non-specific product prompt asks "¿Qué producto estás buscando?" instead of "no tenemos habilitada..."
+        $colloqProd = $conv->plan(new SupportCase(['mode' => 'bot']), 'disculpe señorita ustedes venden algun medicamento?', null);
+        $this->assertSame('waiting', $colloqProd['indicator']);
+        $this->assertStringContainsString('qué producto estás buscando', strtolower($colloqProd['reply'][0]));
+
+        // "cuanto cuesta el delivery?" routes to delivery service, NOT unenabled product
+        $this->assertSame(['delivery'], $lang->detect('cuanto cuesta el delivery?'));
+        $delivPlan = $conv->plan(new SupportCase(['mode' => 'bot']), 'cuanto cuesta el delivery?', null);
+        $this->assertStringContainsString('domicilio', strtolower($delivPlan['reply'][0]));
+
+        // Invoice & QR inquiries
+        $invPlan = $conv->plan(new SupportCase(['mode' => 'bot']), 'emiten factura con nit?', null);
+        $this->assertStringContainsString('factura', strtolower($invPlan['reply'][0]));
+        $qrTk = $tk->run(new SupportCase(['mode' => 'bot']), 'emiten factura y aceptan qr?', null, null, [[
+            'name' => 'consultar_servicios', 'arguments' => ['tipo' => 'todos'],
+        ]]);
+        $this->assertArrayHasKey('facturacion', $qrTk['tool_results']['servicios']);
+        $this->assertArrayHasKey('pagos', $qrTk['tool_results']['servicios']);
+
+        // Returns & wholesale get tailored guidance + 4-option menu (never "no tenemos habilitada para este producto")
+        $retPlan = $conv->plan(new SupportCase(['mode' => 'bot']), 'puedo cambiar un producto que compre?', null);
+        $this->assertStringContainsString('cambios o devoluciones', $retPlan['reply'][0]);
+        $this->assertNotEmpty($retPlan['reply'][2]);
+
+        $wholesaleTk = $tk->run(new SupportCase(['mode' => 'bot']), 'venden medicamentos al por mayor?', null, null, [[
+            'name' => 'consultar_productos', 'arguments' => ['busqueda' => 'por mayor'],
+        ]]);
+        $this->assertStringContainsString('por mayor', $wholesaleTk['plan']['reply'][0]);
+        $this->assertNotEmpty($wholesaleTk['plan']['reply'][2]);
+
+        // Combined multi-tool turn (product + hours) preserves interactive product_branch menu AND returns both structured datasets
+        DB::table('products')->insert([
+            'id' => 99, 'nombre' => 'PROTECTOR SOLAR UMBRELLA GEL 60G', 'marca' => 'UMBRELLA',
+            'activo' => 'ACTIVO', 'whatsapp_classification' => 'non_regulated', 'cantidadSucursal1' => 8, 'precio' => 95.00,
+        ]);
+        $multiTk = $tk->run(new SupportCase(['mode' => 'bot']), 'hola tienen protector umbrella y hasta que hora abren?', null, null, [
+            ['name' => 'consultar_productos', 'arguments' => ['busqueda' => 'protector umbrella']],
+            ['name' => 'consultar_sucursales', 'arguments' => ['incluir_horario' => true]],
+        ]);
+        $this->assertArrayHasKey('consulta_productos', $multiTk['tool_results']);
+        $this->assertArrayHasKey('consulta_sucursales', $multiTk['tool_results']);
+        $this->assertTrue($multiTk['tool_results']['consulta_productos']['menu_interactivo_adjunto']);
+        $this->assertNotEmpty($multiTk['plan']['reply'][2]);
+
+        // 8. Product rejection ("no es ese") discards remembered product without repeating it, offers Pharmacist menu, and allows immediate new search
+        DB::table('products')->insert([
+            'id' => 63, 'nombre' => 'ANTIGRIPAL LCH DIA Y NOCHE TRAT. X COMP.', 'marca' => 'LCH',
+            'activo' => 'ACTIVO', 'whatsapp_classification' => 'otc', 'cantidadSucursal1' => 10, 'precio' => 14.30,
+        ]);
+        $rejectCase = new SupportCase(['mode' => 'bot']);
+        $rejectCase->whatsapp_context = ['product_id' => 63, 'pending' => 'product_branch'];
+        $rejectCase->whatsapp_context_expires_at = now()->addMinutes(30);
+        $rejectedTk = $tk->run($rejectCase, 'no es ese', null, null, [[
+            'name' => 'consultar_productos', 'arguments' => ['busqueda' => 'ANTIGRIPAL LCH DIA Y NOCHE TRAT. X COMP.'],
+        ]]);
+        $this->assertFalse($rejectedTk['handoff']);
+        $this->assertStringContainsString('Descartamos *ANTIGRIPAL LCH DIA Y NOCHE TRAT. X COMP.*', $rejectedTk['plan']['reply'][0]);
+        $this->assertStringContainsString('Profesional Farmacéutico', $rejectedTk['plan']['reply'][0]);
+        $this->assertArrayNotHasKey('product_id', $rejectedTk['plan']['context']);
+        $this->assertSame('product', $rejectedTk['plan']['context']['pending']);
+        $this->assertNull($rejectedTk['plan']['product_image'] ?? null);
+
+        // Rejection + new authorized product in the same sentence ("no es ese, tienen protector umbrella?") switches immediately
+        $switchCase = new SupportCase(['mode' => 'bot']);
+        $switchCase->whatsapp_context = ['product_id' => 63, 'pending' => 'product_branch'];
+        $switchCase->whatsapp_context_expires_at = now()->addMinutes(30);
+        $switchedTk = $tk->run($switchCase, 'no es ese, tienen protector umbrella?', null, null, [[
+            'name' => 'consultar_productos', 'arguments' => ['busqueda' => 'ANTIGRIPAL LCH DIA Y NOCHE TRAT. X COMP.'],
+        ]]);
+        $this->assertSame('PROTECTOR SOLAR UMBRELLA GEL 60G', $switchedTk['tool_results']['consulta_productos']['producto']);
+
+        // Sibling presentation discovery when another authorized SKU shares the product root
+        DB::table('products')->insert([
+            'id' => 100, 'nombre' => 'ANTIGRIPAL LCH INFANTIL JARABE 120ML', 'marca' => 'LCH',
+            'activo' => 'ACTIVO', 'whatsapp_classification' => 'otc', 'cantidadSucursal1' => 5, 'precio' => 28.00,
+        ]);
+        $siblingCase = new SupportCase(['mode' => 'bot']);
+        $siblingCase->whatsapp_context = ['product_id' => 63, 'pending' => 'product_branch'];
+        $siblingCase->whatsapp_context_expires_at = now()->addMinutes(30);
+        $siblingPlan = $conv->plan($siblingCase, 'no es ese', null);
+        $this->assertSame('presentation', $siblingPlan['context']['pending']);
+        $this->assertSame([100], $siblingPlan['context']['product_choices']);
+        $this->assertStringContainsString('otras opciones disponibles', $siblingPlan['reply'][0]);
+
+        // 9. Pharmaceutical form guard ("antigriplan en jarabe") NEVER returns COMP. tablets, and matches JARABE when enabled
+        $jarabeMatches = app(\App\Services\WhatsAppProductCatalog::class)->search('antigriplan en jarabe');
+        $this->assertSame([100], $jarabeMatches->pluck('id')->all());
+
+        // When no jarabe SKU is active, "te dije otro producto" -> "antigriplan en jarabe" keeps 63 rejected and shows unenabled presentation menu
+        DB::table('products')->where('id', 100)->delete();
+        $turn3Case = new SupportCase(['mode' => 'bot']);
+        $turn3Case->whatsapp_context = ['product_id' => 63, 'pending' => 'product_branch'];
+        $turn3Case->whatsapp_context_expires_at = now()->addMinutes(30);
+        $turn3Plan = $conv->plan($turn3Case, 'te dije otro producto', null);
+        $this->assertSame([63], $turn3Plan['context']['rejected_product_ids']);
+
+        $turn4Case = new SupportCase(['mode' => 'bot']);
+        $turn4Case->whatsapp_context = $turn3Plan['context'];
+        $turn4Case->whatsapp_context_expires_at = now()->addMinutes(30);
+        $turn4Tk = $tk->run($turn4Case, 'antigriplan en jarabe', null, null, [[
+            'name' => 'consultar_productos', 'arguments' => ['busqueda' => 'antigripal'],
+        ]]);
+        $this->assertStringContainsString('no tenemos habilitada la respuesta automática', $turn4Tk['plan']['reply'][0]);
+        $this->assertStringNotContainsString('ANTIGRIPAL LCH DIA Y NOCHE', $turn4Tk['plan']['reply'][0]);
+        $this->assertNull($turn4Tk['plan']['product_image'] ?? null);
+    }
+
+    public function test_admin_only_bot_catalog_manager_supports_category_subcategory_and_product_updates_with_sanitary_protection(): void
+    {
+        Schema::create('categories', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+        });
+        Schema::table('subcategories', function (Blueprint $table) {
+            $table->unsignedBigInteger('category_id')->nullable();
+        });
+        Schema::table('products', function (Blueprint $table) {
+            $table->unsignedBigInteger('category_id')->nullable();
+            $table->string('registroSanitario')->nullable();
+        });
+
+        DB::table('categories')->insert([
+            ['id' => 3, 'name' => 'Salud y Medicamentos'],
+            ['id' => 7, 'name' => 'Cuidado Personal e Higiene'],
+        ]);
+        DB::table('subcategories')->insert([
+            ['id' => 6, 'name' => 'Antigripales', 'category_id' => 3],
+            ['id' => 13, 'name' => 'Antibióticos - Antiinfecciosos', 'category_id' => 3],
+            ['id' => 25, 'name' => 'Shampoo y Capilar', 'category_id' => 7],
+        ]);
+        DB::table('products')->insert([
+            [
+                'id' => 201, 'nombre' => 'TAPSIN DIA Y NOCHE SOBRES', 'marca' => 'MAVER',
+                'activo' => 'ACTIVO', 'category_id' => 3, 'subcategory_id' => 6,
+                'registroSanitario' => 'II-45123', 'whatsapp_classification' => 'pending', 'precio' => 6.50,
+            ],
+            [
+                'id' => 202, 'nombre' => 'AMOXICILINA 500MG CAPS.', 'marca' => 'COFAR',
+                'activo' => 'ACTIVO', 'category_id' => 3, 'subcategory_id' => 13,
+                'registroSanitario' => 'NN-22311', 'whatsapp_classification' => 'pending', 'precio' => 2.50,
+            ],
+            [
+                'id' => 203, 'nombre' => 'SHAMPOO HEAD & SHOULDERS 375ML', 'marca' => 'P&G',
+                'activo' => 'ACTIVO', 'category_id' => 7, 'subcategory_id' => 25,
+                'registroSanitario' => null, 'whatsapp_classification' => 'pending', 'precio' => 45.00,
+            ],
+        ]);
+
+        // Unauthenticated and non-admin branch agents receive 401/403
+        $this->getJson('/api/support/bot-catalog/overview')->assertUnauthorized();
+        $this->authenticate(2);
+        $this->getJson('/api/support/bot-catalog/overview')->assertForbidden();
+        $this->getJson('/api/support/bot-catalog/products')->assertForbidden();
+        $this->patchJson('/api/support/bot-catalog/products/201', ['classification' => 'otc'])->assertForbidden();
+        $this->postJson('/api/support/bot-catalog/bulk', ['scope' => 'category', 'category_id' => 7, 'classification' => 'non_regulated'])->assertForbidden();
+
+        // Admin (user 1) gets overview with category/subcategory counts and sanitary restriction flag
+        $this->authenticate(1);
+        $overview = $this->getJson('/api/support/bot-catalog/overview')->assertOk();
+        $saludCat = collect($overview->json('categories'))->firstWhere('id', 3);
+        $this->assertSame(2, $saludCat['counts']['total']);
+        $antibioticSub = collect($saludCat['subcategories'])->firstWhere('id', 13);
+        $this->assertTrue($antibioticSub['restricted_by_policy']);
+
+        // Bulk enable entire "Salud y Medicamentos" category as OTC -> updates Antigripales (201) and skips Antibióticos (202)
+        $bulkOtc = $this->postJson('/api/support/bot-catalog/bulk', [
+            'scope' => 'category',
+            'category_id' => 3,
+            'classification' => 'otc',
+        ])->assertOk();
+        $this->assertSame(1, $bulkOtc->json('updated'));
+        $this->assertSame(1, $bulkOtc->json('skipped_restricted'));
+        $this->assertSame('otc', DB::table('products')->where('id', 201)->value('whatsapp_classification'));
+        $this->assertSame('pending', DB::table('products')->where('id', 202)->value('whatsapp_classification'));
+
+        // Bulk enable "Cuidado Personal e Higiene" as non_regulated
+        $this->postJson('/api/support/bot-catalog/bulk', [
+            'scope' => 'category',
+            'category_id' => 7,
+            'classification' => 'non_regulated',
+        ])->assertOk()->assertJsonPath('updated', 1)->assertJsonPath('skipped_restricted', 0);
+        $this->assertSame('non_regulated', DB::table('products')->where('id', 203)->value('whatsapp_classification'));
+
+        // Direct product attempt to mark Antibiotic (202) as OTC is rejected with 422, while prescription succeeds
+        $this->patchJson('/api/support/bot-catalog/products/202', ['classification' => 'otc'])->assertStatus(422);
+        $this->patchJson('/api/support/bot-catalog/products/202', ['classification' => 'prescription'])->assertOk();
+        $this->assertSame('prescription', DB::table('products')->where('id', 202)->value('whatsapp_classification'));
     }
 
     private function enableBot(): void
@@ -650,12 +2063,212 @@ class SupportCaseTest extends TestCase
         Http::fake(['https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.bot']]])]);
     }
 
+    public function test_unified_whatsapp_orders_branch_consultations_and_admin_only_general_inbox(): void
+    {
+        $this->enableBot();
+        Schema::table('products', function (Blueprint $table) {
+            $table->integer('cantidadSucursal2')->nullable();
+        });
+        Schema::table('agencias', function (Blueprint $table) {
+            $table->string('whatsapp')->nullable();
+            $table->string('whatsapp_turno_2')->nullable();
+        });
+        Schema::table('orders', function (Blueprint $table) {
+            if (!Schema::hasColumn('orders', 'calculated_total')) {
+                $table->decimal('calculated_total', 10, 2)->nullable();
+            }
+            if (!Schema::hasColumn('orders', 'rounding_adjustment')) {
+                $table->decimal('rounding_adjustment', 10, 2)->nullable();
+            }
+        });
+        Schema::table('order_items', function (Blueprint $table) {
+            foreach (['original_price' => 'decimal', 'promotion_id' => 'integer', 'promotion_name' => 'string', 'discount_percentage' => 'decimal'] as $col => $type) {
+                if (!Schema::hasColumn('order_items', $col)) {
+                    match ($type) {
+                        'decimal' => $table->decimal($col, 10, 2)->nullable(),
+                        'integer' => $table->unsignedBigInteger($col)->nullable(),
+                        default => $table->string($col)->nullable(),
+                    };
+                }
+            }
+        });
+        DB::table('agencias')->where('id', 1)->update(['whatsapp' => '59177777771', 'whatsapp_turno_2' => '59177777772']);
+        DB::table('agencias')->where('id', 2)->update(['whatsapp' => '59178888881', 'whatsapp_turno_2' => '59178888882']);
+        if (!Schema::hasTable('categories')) {
+            Schema::create('categories', function (Blueprint $table) {
+                $table->id();
+                $table->string('name');
+            });
+        }
+        $pricing = $this->mock(PromotionPricingService::class);
+        $pricing->shouldReceive('resolve')->andReturn([
+            'precio_original' => 5.00,
+            'precio_venta' => 5.00,
+            'porcentaje' => 0,
+            'promocion_id' => null,
+            'promocion_nombre' => null,
+            'promocion_etiqueta' => null,
+            'origen' => null,
+            'mostrar_en_ofertas' => false,
+        ]);
+        DB::table('products')->insert([
+            'id' => 91,
+            'nombre' => 'PARACETAMOL 500 MG X 10 COMP.',
+            'marca' => 'IFA',
+            'activo' => 'ACTIVO',
+            'whatsapp_classification' => 'otc',
+            'precio' => 5.00,
+            'cantidadSucursal1' => 30,
+            'cantidadSucursal2' => 25,
+        ]);
+        DB::table('subcategories')->insert(['id' => 99, 'name' => 'Psicotrópicos Controlados']);
+        DB::table('products')->insert([
+            'id' => 92,
+            'nombre' => 'CLONAZEPAM 2 MG COMP.',
+            'marca' => 'IFA',
+            'activo' => 'ACTIVO',
+            'whatsapp_classification' => 'rx',
+            'subcategory_id' => 99,
+            'precio' => 20.00,
+            'cantidadSucursal1' => 10,
+            'cantidadSucursal2' => 10,
+        ]);
+
+        // 1. Crear el pedido en Web/APK NO crea ningún caso de soporte ("el cliente debe enviar sí o sí el pedido, no suponer")
+        $orderRes = $this->postJson('/api/orders', [
+            'source' => 'web',
+            'sucursal_id' => 2,
+            'sucursal_nombre' => 'Norte',
+            'customer' => ['name' => 'María Mamani', 'phone' => '71111111'],
+            'items' => [[
+                'product_id' => 91,
+                'nombre' => 'PARACETAMOL 500 MG X 10 COMP.',
+                'precio' => 5.00,
+                'cantidad' => 2,
+            ]],
+        ])->assertCreated();
+        $webOrderNumber = $orderRes->json('order_number');
+        $webOrderId = $orderRes->json('id');
+        $this->assertSame(0, SupportCase::count());
+
+        // 2. Cuando el cliente envía el pedido por WhatsApp al número central:
+        //    - Va directo a la bandeja de la sucursal donde hizo el pedido (agencia_id = 2)
+        //    - El bot/IA responde una confirmación técnica formal ("hemos recepcionado...")
+        //    - Queda en modo manual/pendiente para que responda el personal de esa sucursal
+        $webOrderText = "*PEDIDO WEB: {$webOrderNumber}*\n📅 Fecha: 26/11/2026 15:00\n📍 Sucursal: Norte\n\n*PRODUCTOS*\n1. PARACETAMOL 500 MG X 10 COMP.\n    2 x Bs 5.00 = Bs 10.00\n\n*TOTAL: Bs 10.00*\nPor favor, confirmen mi pedido.";
+        $this->postWhatsAppText('wamid.order.web.1', $webOrderText, sender: '59171111111')->assertOk();
+
+        $orderCase = SupportCase::where('order_id', $webOrderId)->firstOrFail();
+        $this->assertSame(2, (int) $orderCase->agencia_id);
+        $this->assertSame('manual', $orderCase->mode);
+        $this->assertSame('pending', $orderCase->status);
+        $this->assertSame('human', $orderCase->whatsapp_indicator);
+
+        $botReply = $orderCase->messages()->where('author', 'bot')->latest('id')->value('text');
+        $this->assertNotNull($botReply);
+        $this->assertStringContainsString('hemos recepcionado satisfactoriamente su solicitud de pedido', $botReply);
+        $this->assertStringContainsString($webOrderNumber, $botReply);
+        $this->assertStringContainsString('Norte', $botReply);
+        $this->assertStringContainsString('nuestro personal', $botReply);
+
+        // Visibilidad estricta: Sucursal 2 (user 3) lo ve; Sucursal 1 (user 2) NO lo ve; Admin (user 1) sí lo ve
+        $this->authenticate(3);
+        $this->getJson('/api/support/cases')->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.order.number', $webOrderNumber)
+            ->assertJsonPath('data.0.branch_id', 2);
+        $this->authenticate(2);
+        $this->getJson('/api/support/cases')->assertJsonCount(0, 'data');
+
+        // Incluso si el cliente ya estaba en modo manual, un nuevo pedido APK actualiza sucursal + order_id y responde técnicamente
+        $apkOrder = $this->order('PEDIDOWEB_Nº888', 'app', 1);
+        $apkOrder->update(['total' => 25.50]);
+        $apkMessage = "🧾 *Pedido PEDIDOWEB_Nº888 — Farmacias Santidad-Divina S.R.L.*\n📍 Sucursal: Central\n──────────────\n• 1× VITAMINA C — Bs 25.50\n──────────────\n*Total: Bs 25.50*";
+        $this->travel(5)->seconds();
+        $this->postWhatsAppText('wamid.order.apk.2', $apkMessage, sender: '59171111111')->assertOk();
+
+        $orderCase->refresh();
+        $this->assertSame($apkOrder->id, (int) $orderCase->order_id);
+        $this->assertSame(1, (int) $orderCase->agencia_id);
+        $this->assertSame('manual', $orderCase->mode);
+        $this->assertStringContainsString('PEDIDOWEB_Nº888', $this->lastBotText());
+        $this->assertStringContainsString('Central', $this->lastBotText());
+
+        // Si el cliente responde citando el mismo código PEDIDOWEB_Nº888 ya recepcionado, NO se duplica el acuse técnico
+        $botCountBeforeFollowUp = $orderCase->messages()->where('author', 'bot')->count();
+        $this->travel(5)->seconds();
+        $this->postWhatsAppText('wamid.order.apk.followup', 'Sobre el PEDIDOWEB_Nº888, ¿puedo pagar con QR?', sender: '59171111111')->assertOk();
+        $this->assertSame($botCountBeforeFollowUp, $orderCase->messages()->where('author', 'bot')->count());
+
+        // 3. Pedido con Envío a domicilio (sin sucursal): agencia_id = null -> SOLO Admin lo ve para designar sucursal
+        $deliveryOrder = $this->order('PEDIDOWEB_Nº889', 'web', null);
+        $deliveryOrder->update(['total' => 40.00, 'meta' => ['sucursal_id' => null, 'sucursal_nombre' => 'Envío a domicilio']]);
+        $deliveryMsg = "*PEDIDO WEB: PEDIDOWEB_Nº889*\n🚚 Entrega: Envío a domicilio\n*TOTAL: Bs 40.00*";
+        $this->postWhatsAppText('wamid.order.delivery.1', $deliveryMsg, sender: '59172222222')->assertOk();
+
+        $deliveryCase = SupportCase::where('order_id', $deliveryOrder->id)->firstOrFail();
+        $this->assertNull($deliveryCase->agencia_id);
+        $this->assertSame('manual', $deliveryCase->mode);
+        $this->authenticate(2);
+        $this->getJson("/api/support/cases/{$deliveryCase->id}")->assertNotFound();
+        $this->authenticate(3);
+        $this->getJson("/api/support/cases/{$deliveryCase->id}")->assertNotFound();
+        $this->authenticate(1);
+        $this->getJson("/api/support/cases/{$deliveryCase->id}")->assertOk()->assertJsonPath('branch_id', null);
+
+        // 4. Botón de WhatsApp de una sucursal en Web/APK ("Hola, deseo realizar una consulta en la sucursal Norte: ...")
+        $branchConsultMsg = 'Hola, deseo realizar una consulta en la sucursal Norte: ¿tienen tensiómetro digital?';
+        $this->postWhatsAppText('wamid.branch.consult.1', $branchConsultMsg, sender: '59173333333')->assertOk();
+
+        $consultCase = SupportCase::latest('id')->firstOrFail();
+        $this->assertSame(2, (int) $consultCase->agencia_id);
+        $this->assertSame('manual', $consultCase->mode);
+        $this->assertStringContainsString('confirmamos la recepción de su solicitud de atención dirigida a la sucursal *Norte*', $this->lastBotText());
+        $this->authenticate(3);
+        $this->getJson("/api/support/cases/{$consultCase->id}")->assertOk();
+        $this->authenticate(2);
+        $this->getJson("/api/support/cases/{$consultCase->id}")->assertNotFound();
+
+        // 5. Mensaje directo o botón general de WhatsApp (sin sucursal):
+        //    - Responde la IA/bot para que el cliente consulte
+        //    - agencia_id = null (SOLO Admin lo ve; ninguna sucursal lo ve hasta que Admin designe una)
+        $this->travelTo(\Carbon\Carbon::parse('2026-11-25 16:00', 'America/La_Paz'));
+        $this->postWhatsAppText('wamid.general.1', 'Hola, ¿qué horario tienen en Norte?', sender: '59174444444')->assertOk();
+        $generalCase = SupportCase::latest('id')->firstOrFail();
+        $this->assertNull($generalCase->agencia_id);
+        $this->assertSame('bot', $generalCase->mode);
+
+        // Si en ese chat general hace una consulta que requiere humano SIN especificar sucursal, sigue sin asignar (solo Admin designa)
+        $this->travel(2)->seconds();
+        $this->postWhatsAppText('wamid.general.2', '¿Tienen Clonazepam?', sender: '59174444444')->assertOk();
+        $generalCase->refresh();
+        $this->assertSame('manual', $generalCase->mode);
+        $this->assertNull($generalCase->agencia_id);
+        $this->authenticate(2);
+        $this->getJson("/api/support/cases/{$generalCase->id}")->assertNotFound();
+        $this->authenticate(3);
+        $this->getJson("/api/support/cases/{$generalCase->id}")->assertNotFound();
+        $this->authenticate(1);
+        $this->patchJson("/api/support/cases/{$generalCase->id}/branch", ['agencia_id' => 2])
+            ->assertOk()->assertJsonPath('branch_id', 2);
+
+        // 6. APIs públicas (/api/sucursales y /api/app/config) exponen el WhatsApp central y URL de consulta por sucursal
+        $sucRes = $this->getJson('/api/sucursales')->assertOk();
+        $this->assertSame('59172319869', $sucRes->json('0.whatsapp'));
+        $this->assertNull($sucRes->json('0.whatsapp_turno_2'));
+        $this->assertStringStartsWith('https://wa.me/59172319869?text=', (string) $sucRes->json('0.whatsapp_consulta_url'));
+
+        $appCfg = $this->getJson('/api/app/config')->assertOk();
+        $this->assertSame('59172319869', $appCfg->json('whatsapp_central'));
+        $this->assertSame('59172319869', $appCfg->json('sucursales.0.whatsapp'));
+        $this->assertStringStartsWith('https://wa.me/59172319869?text=', (string) $appCfg->json('sucursales.0.whatsapp_consulta_url'));
+    }
+
     private function lastBotText(): string
     {
         return DB::table('support_messages')->where('author', 'bot')->latest('id')->value('text');
     }
 
-    private function postWhatsAppText(string $messageId, string $text, string $phoneId = '123456789', bool $fromApp = false, ?string $choice = null)
+    private function postWhatsAppText(string $messageId, string $text, string $phoneId = '123456789', bool $fromApp = false, ?string $choice = null, string $sender = '59170000000')
     {
         $secret = 'whatsapp-test-secret';
         $replyType = str_starts_with($choice ?? '', 'support:menu:') ? 'button_reply' : 'list_reply';
@@ -672,10 +2285,10 @@ class SupportCaseTest extends TestCase
                 'field' => $fromApp ? 'smb_message_echoes' : 'messages',
                 'value' => [
                     'metadata' => ['phone_number_id' => $phoneId],
-                    'contacts' => $fromApp ? [] : [['wa_id' => '59170000000', 'profile' => ['name' => 'Cliente de prueba']]],
+                    'contacts' => $fromApp ? [] : [['wa_id' => $sender, 'profile' => ['name' => 'Cliente de prueba']]],
                     ($fromApp ? 'message_echoes' : 'messages') => [[
-                        'from' => $fromApp ? '59170000001' : '59170000000',
-                        'to' => $fromApp ? '59170000000' : '59170000001',
+                        'from' => $fromApp ? '59170000001' : $sender,
+                        'to' => $fromApp ? $sender : '59170000001',
                         'id' => $messageId,
                         'timestamp' => (string) now()->timestamp,
                     ] + $content],

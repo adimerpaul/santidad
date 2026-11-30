@@ -22,11 +22,11 @@ class WhatsAppConversation
     ];
 
     public function __construct(private WhatsAppIntentDetector $language, private WhatsAppBranchDirectory $directory,
-        private WhatsAppProductCatalog $catalog, private WhatsAppAiExamples $examples)
+        private WhatsAppProductCatalog $catalog, private WhatsAppAiExamples $examples, private WhatsAppPromotions $promotions)
     {
     }
 
-    public function plan(SupportCase $case, string $message, ?string $choice, ?array $location = null): ?array
+    public function plan(SupportCase $case, string $message, ?string $choice, ?array $location = null, ?array $topics = null): ?array
     {
         $step = $case->whatsapp_bot_step;
         $expired = $case->whatsapp_context_expires_at?->isPast();
@@ -34,18 +34,31 @@ class WhatsAppConversation
         if ($expired && in_array($step, ['branch', 'product', 'order'], true)) {
             $step = 'conversation';
         }
+        if ($choice === null && $location === null && ($intake = app(WhatsAppOrderIntake::class)->detect($message)) !== null) {
+            return app(WhatsAppOrderIntake::class)->buildBotPlan($intake);
+        }
         $text = $this->language->normalize(mb_substr($message, 0, 500));
         $intents = $this->language->detect($text);
+        if ($intents === ['desconocida'] && !empty($memory['product_id']) && preg_match('/^(?:y )?en que sucursal(?:es)?[ .]*$/', $text)) {
+            $intents = ['disponibilidad'];
+        }
+        if ($intents === ['horario'] && preg_match('/\bdia y noche\b/', $text)
+            && !preg_match('/\b(horari[oa]s?|orari[oa]s?|a que hora|hasta que hora|atiend[ea]n?|atienes|atencion|abren?|cierran?|24\s*(?:horas?|hrs?|h)|todo el dia)\b/', $text)
+            && $this->catalog->search($message)->isNotEmpty()) {
+            $intents = ['disponibilidad'];
+        }
         $intent = $intents[0];
         if (in_array($text, ['0', 'menu'], true)) {
             return null;
         }
         if ($intent === 'identidad') {
-            return $this->result('Soy el asistente virtual de Farmacias Santidad Divina.', $memory) + ['introduce' => false];
+            return $this->result(
+                "Te atiende el equipo de *Farmacias Santidad Divina* en Oruro. Con gusto puedo ayudarte a revisar:\n• Horarios y sucursales abiertas ahora o en feriados\n• Direcciones y mapas de nuestras sucursales\n• Disponibilidad y precio de productos autorizados\n• Promociones vigentes y opciones de entrega",
+                $memory
+            ) + ['introduce' => false, 'ai_facts' => ['capacidades' => 'Atención de Farmacias Santidad Divina: horarios y sucursales abiertas, direcciones, precios y disponibilidad de productos autorizados, y promociones vigentes.']];
         }
         if ($intent === 'saludo') {
-            return $this->result("Hola, soy el asistente de Farmacias Santidad Divina.\n\n¿En qué podemos ayudarte?", $memory)
-                + ['introduce' => false];
+            return $this->greetingSuggestionsPlan($memory);
         }
         if ($intent === 'agradecimiento' || $intent === 'despedida') {
             return $this->result($intent === 'agradecimiento' ? '¡Con gusto!' : '¡Hasta luego!', $memory);
@@ -56,27 +69,132 @@ class WhatsAppConversation
         $exact = $this->directory->match($text, $matches, false);
         $explicitBranch = $matches->count() === 1 ? (int) $matches->first()->id : null;
         $branchConfirmed = $exact->count() === 1;
+        if (in_array($choice, ['support:greet:branches', 'support:greet:hours', 'support:product:branches', 'support:product:hours'], true)) {
+            $choiceIntents = match ($choice) {
+                'support:greet:branches', 'support:product:branches' => ['sucursales', 'direccion'],
+                'support:greet:hours' => ['abierta', 'horario'],
+                'support:product:hours' => ['horario'],
+            };
+            $memory['date'] = null;
+            $memory['time'] = null;
+            $memory['branch_id'] = null;
+            $memory['branch_confirmed'] = false;
+            $memory['intents'] = $choiceIntents;
+            $plan = $this->branch($branches, null, $memory, $choiceIntents, 'automatic', false, false);
+            if (in_array($choice, ['support:greet:branches', 'support:product:branches'], true) && !empty($plan['reply'][0])) {
+                $plan['reply'][0] = str_replace(
+                    '*Sucursales de Santidad Divina*',
+                    '¡Con gusto! 😊 Aquí tienes nuestras sucursales de *Farmacias Santidad Divina* con sus direcciones y horarios:',
+                    $plan['reply'][0]
+                ) . "\n\nSi deseas consultar algún producto en una de ellas, dime cuál te interesa.";
+            } elseif ($choice === 'support:product:hours' && !empty($plan['reply'][0])) {
+                $plan['reply'][0] = str_replace(
+                    'Estos son los horarios de nuestras sucursales:',
+                    '¡Con gusto! 😊 Aquí tienes los horarios de atención de nuestras sucursales de *Farmacias Santidad Divina*:',
+                    $plan['reply'][0]
+                ) . "\n\n¿Te gustaría consultar alguna sucursal o producto en particular?";
+            }
+            return $plan;
+        }
+        if ($choice === 'support:greet:products') {
+            $memory['pending'] = 'product';
+            $memory['intents'] = ['producto'];
+            return $this->result(
+                "¡Con gusto! 😊 Cuéntame, ¿qué producto estás buscando?\nEn cuanto me digas el nombre, te ayudo a revisar en qué sucursales está disponible y su precio.",
+                $memory,
+                'waiting'
+            ) + ['introduce' => false];
+        }
+        if ($choice === 'support:greet:complaints') {
+            return $this->handoff(
+                $memory,
+                'Queja o reclamo',
+                $branchConfirmed ? $explicitBranch : null,
+                'Lamentamos mucho cualquier inconveniente que hayas tenido. 🙏 Tu consulta ya quedó derivada con prioridad para que una persona de nuestro equipo te atienda personalmente en breve.'
+            );
+        }
+        if ($choice === 'support:product:pharmacist') {
+            [$pharmaBranch, $pharmaText] = $this->resolvePharmacistHandoff(
+                $branches,
+                $branchConfirmed ? $explicitBranch : null
+            );
+            return $this->handoff(
+                $memory,
+                'Solicitó hablar con un Profesional Farmacéutico',
+                $pharmaBranch,
+                $pharmaText
+            );
+        }
+        if (is_string($choice) && str_starts_with($choice, 'support:media:')) {
+            $mediaKind = substr($choice, strlen('support:media:'));
+            [$pharmaBranch, $basePharmaText] = $this->resolvePharmacistHandoff(
+                $branches,
+                $branchConfirmed ? $explicitBranch : null
+            );
+            $intro = match ($mediaKind) {
+                'image' => '¡Gracias por enviarnos tu imagen! 😊 Para revisarla con detalle (ya sea una receta o un producto)',
+                'document' => '¡Gracias por enviarnos tu documento! 😊 Para revisarlo con detalle',
+                'audio', 'voice' => '¡Gracias por tu mensaje de voz! 😊 Para escucharlo con atención y ayudarte bien',
+                default => '¡Gracias por tu archivo! 😊 Para revisarlo personalmente',
+            };
+            $mediaReply = str_contains($basePharmaText, '24 horas')
+                ? "$intro, " . lcfirst($basePharmaText)
+                : "$intro, te estamos comunicando con un *Profesional Farmacéutico* para atenderte en breve.";
+
+            return $this->handoff($memory, 'Archivo multimedia recibido para revisión farmacéutica', $pharmaBranch, $mediaReply);
+        }
+        if ($choice === 'support:product:promotions') {
+            $memory['pending'] = null;
+            $promo = $this->promotions->formatReply(null, '');
+            return $this->result($promo['text'], $memory, 'automatic') + [
+                'introduce' => false,
+                'ai_promotions' => $promo['promotions'],
+            ];
+        }
         if (isset(self::HANDOFFS[$intent]) || $choice === 'support:menu:4' || ($step === 'menu' && $text === '4')) {
             $intent = isset(self::HANDOFFS[$intent]) ? $intent : 'humano';
             if (!$branchConfirmed && ($matches->isNotEmpty() || preg_match('/\b(otra|otro)\b/', $text))) {
                 unset($memory['branch_confirmed']);
             }
-            return $this->handoff($memory, self::HANDOFFS[$intent], $branchConfirmed ? $explicitBranch : null,
-                match ($intent) {
-                    'urgencia' => 'Si hay peligro inmediato, busca atención de emergencia ahora. Tu consulta quedó pendiente para el equipo.',
-                    'farmaceutica' => 'Para orientación farmacéutica, consulta a un profesional autorizado. Tu consulta quedó pendiente para que el equipo pueda orientarte sobre el canal adecuado.',
-                    default => null,
-                });
+            $handoffBranch = $branchConfirmed ? $explicitBranch : null;
+            $handoffText = match ($intent) {
+                'urgencia' => '⚠️ Si hay peligro inmediato, por favor busca atención médica de emergencia ahora mismo. Tu mensaje ya quedó priorizado para nuestro equipo.',
+                'queja' => 'Lamentamos mucho cualquier inconveniente que hayas tenido. 🙏 Ya derivamos tu mensaje con prioridad para que una persona de nuestro equipo te atienda personalmente en breve.',
+                default => null,
+            };
+            if ($intent === 'farmaceutica') {
+                [$handoffBranch, $handoffText] = $this->resolvePharmacistHandoff($branches, $handoffBranch);
+                if (preg_match('/\b(duele|dolor\w*|fiebre|tos|gripe|resfri\w*|malestar|siento mal|estoy mal|diarrea|vomit\w*|nauseas?|mareos?|infeccion|ardor|herida)\b/', $text)) {
+                    $handoffText = "Deseamos que te sientas mejor pronto. 🙏 " . $handoffText;
+                }
+            }
+            return $this->handoff($memory, self::HANDOFFS[$intent], $handoffBranch, $handoffText);
         }
 
         if (preg_match('/^support:menu:[1-3]$/', $choice ?? '') || ($step === 'menu' && !$memory && preg_match('/^[1-3]$/', $text))) {
             return null;
         }
+        if (preg_match('/^support:prod:([1-9][0-9]{0,17})$/', $choice ?? '', $prodParts)) {
+            $picked = $this->catalog->find((int) $prodParts[1]);
+            if ($picked) {
+                $memory['product_choices'] = [$picked->id];
+                $memory['pending'] = 'presentation';
+                $rememberedBranch = !empty($memory['branch_id']) ? $branches->firstWhere('id', (int) $memory['branch_id']) : null;
+                $intents = !empty($memory['pending_price']) ? ['disponibilidad', 'precio'] : ['disponibilidad'];
+                return $this->product('1', '1', $rememberedBranch, $memory, $intents, 'automatic');
+            }
+        }
+        $choiceProductBranch = false;
         if (preg_match('/^support:branch:([1-9][0-9]{0,17})$/', $choice ?? '', $parts)
             || ($step === 'branch' && preg_match('/^([1-9][0-9]{0,17})$/', $text, $parts))) {
             $explicitBranch = $branches->contains('id', (int) $parts[1]) ? (int) $parts[1] : null;
             $branchConfirmed = $explicitBranch !== null;
-            $intents = $memory['intents'] ?? ['horario', 'direccion'];
+            if (!empty($memory['product_id']) && ($memory['pending'] ?? null) === 'product_branch') {
+                $choiceProductBranch = true;
+                $intents = !empty($memory['pending_price']) ? ['disponibilidad', 'precio'] : ['disponibilidad'];
+            } else {
+                $intents = $memory['intents'] ?? ['horario', 'direccion'];
+            }
             $matches = collect();
         } elseif ($location !== null) {
             $nearest = $this->directory->nearest($branches, $location[0], $location[1]);
@@ -89,15 +207,36 @@ class WhatsAppConversation
         }
 
         $branchId = $explicitBranch ?? ($memory['branch_id'] ?? null);
-        $asksForAnotherBranch = $explicitBranch === null && preg_match('/\b(otra|otro)\b/', $text);
+        $asksForAnotherBranch = $explicitBranch === null
+            && !WhatsAppIntentDetector::isProductRejectionText($text)
+            && preg_match('/\b(otra|otro|esa\s+no|ese\s+no|ahi\s+no|alli\s+no|en\s+esa\s+no)\b/', $text);
         if ($asksForAnotherBranch) {
             $branchId = null;
-            $memory['pending'] = 'branch';
+            $memory['pending'] = !empty($memory['product_id']) ? 'product_branch' : 'branch';
         }
         if ($matches->count() > 1) {
             $branchId = null;
         }
         $branch = $branches->firstWhere('id', $branchId);
+
+        if ($choice === null && $location === null && (!empty($memory['product_id']) || !empty($memory['product_choices']))
+            && WhatsAppIntentDetector::isProductRejectionText($text)
+        ) {
+            $rejectionOutcome = $this->handleProductRejection($message, $text, $memory);
+            if (isset($rejectionOutcome['plan'])) {
+                return $rejectionOutcome['plan'];
+            }
+            if (isset($rejectionOutcome['re_search'])) {
+                $memory = $rejectionOutcome['memory'];
+                $message = $rejectionOutcome['re_search'];
+                $text = $this->language->normalize($message);
+                $intents = $this->language->detect($text);
+                if ($intents === ['desconocida']) {
+                    $intents = ['disponibilidad'];
+                }
+                $intent = $intents[0];
+            }
+        }
         $previous = $memory['intents'] ?? match ($step) {
             'product' => ['producto'], 'order' => ['pedido'], 'branch' => ['horario', 'direccion'], default => [],
         };
@@ -118,18 +257,26 @@ class WhatsAppConversation
             $intents = [$learned];
         }
 
+        if ($intents === ['desconocida'] && $topics) {
+            $intents = array_values(array_intersect($topics, WhatsAppIntentDetector::OPERATIONAL)) ?: $intents;
+        }
         $indicator = 'automatic';
+        if ($intents === ['desconocida'] && $this->isCommercialAssistanceRequest($text)) {
+            return $this->commercialAssistanceMenuPlan($memory, $text);
+        }
         if ($intents === ['desconocida']) {
             $memory['unknown'] = ($memory['unknown'] ?? 0) + 1;
             return $memory['unknown'] >= 2
                 ? $this->handoff($memory, 'El asistente no pudo comprender la consulta', $explicitBranch)
-                : $this->result('¿Puedes contarme un poco más? Puedo ayudarte con horarios, direcciones o consultas de productos. También puedes pedir hablar con una persona.', $memory, $indicator === 'automatic' ? 'waiting' : $indicator);
+                : $this->result('Disculpa, no logré captar del todo tu consulta 😊. ¿Puedes contarme un poco más? Con gusto te ayudo con horarios, direcciones, promociones o disponibilidad y precios de productos (o si prefieres, te comunico con una persona del equipo).', $memory, $indicator === 'automatic' ? 'waiting' : $indicator);
         }
 
         $branchesRequested = array_intersect($intents, self::BRANCH_INTENTS);
         $productsRequested = array_intersect($intents, self::PRODUCT_INTENTS);
-        $refersToPreviousBranch = !$asksForAnotherBranch && ($followsContext || preg_match('/^y\b|\b(ahi|alli|esa|ese)\b/', $text));
-        $generalBranchQuestion = $branchesRequested && !$productsRequested && $explicitBranch === null
+        $promotionsRequested = in_array('promociones', $intents, true);
+        $refersToPreviousBranch = !$asksForAnotherBranch && ($followsContext || ($branch && $time !== null)
+            || preg_match('/^y\b|\b(ahi|alli|esa|ese)\b/', $text));
+        $generalBranchQuestion = $branchesRequested && !$productsRequested && !$promotionsRequested && $explicitBranch === null
             && (in_array('sucursales', $branchesRequested, true) || !$refersToPreviousBranch);
         if ($generalBranchQuestion) {
             $branch = null;
@@ -144,16 +291,40 @@ class WhatsAppConversation
         $memory['branch_id'] = $branch?->id;
         $memory['unknown'] = 0;
         $services = array_intersect(['delivery', 'pagos'], $intents);
-        if ($services && !$branchesRequested && !$productsRequested) {
+        if ($services && !$branchesRequested && !$productsRequested && !$promotionsRequested) {
+            $asksInvoice = (bool) preg_match('/\b(factura[sn]?|nit)\b/', $text);
             $answers = [];
             foreach ($services as $service) {
+                if ($service === 'pagos' && $asksInvoice) {
+                    $answers[] = '¡Claro! 😊 Emitimos factura en todas nuestras sucursales; solo indícanos tu NIT o CI y razón social al momento de tu compra.';
+                    if (!preg_match('/\b(qr|tarjeta|efectivo|transferencia|formas? de pago|metodos? de pago|medios? de pago)\b/', $text)) {
+                        continue;
+                    }
+                }
                 $info = trim((string) config("services.whatsapp_webhook.public_$service"));
                 $answers[] = $info ?: match ($service) {
-                    'delivery' => 'El equipo puede confirmar si hay entrega a domicilio para tu zona.',
-                    'pagos' => 'El equipo puede confirmar los métodos de pago disponibles para tu compra.',
+                    'delivery' => 'La disponibilidad y tarifa de envío a domicilio dependen de tu ubicación en Oruro. Si deseas coordinar un envío, con gusto te comunicamos con una persona de nuestro equipo.',
+                    'pagos' => 'En nuestras sucursales puedes pagar en efectivo o mediante código QR; para otros medios de pago específicos, nuestro equipo te confirma al instante.',
                 };
             }
             return $this->result(implode("\n", $answers), $memory);
+        }
+        if ($promotionsRequested && !$branchesRequested) {
+            $cleanPromoMsg = $branch ? $this->directory->withoutBranch($message, $branch) : $message;
+            $hasRestricted = $this->catalog->hasRestrictedMatch($cleanPromoMsg);
+            $hasProductMatch = !$hasRestricted && $this->catalog->search($cleanPromoMsg)->isNotEmpty();
+            $refersToRememberedProduct = !$hasRestricted && !empty($memory['product_id'])
+                && preg_match('/\b(ese|esa|este|esta)\b/', $text);
+            if ($hasRestricted || $hasProductMatch || $refersToRememberedProduct || array_intersect($productsRequested, ['precio', 'pedido'])) {
+                $productsRequested = array_values(array_unique([...$productsRequested, 'precio', 'promociones']));
+            } else {
+                $memory['pending'] = null;
+                $promo = $this->promotions->formatReply($branch, $cleanPromoMsg);
+                return $this->result($promo['text'], $memory, $indicator) + [
+                    'introduce' => false,
+                    'ai_promotions' => $promo['promotions'],
+                ];
+            }
         }
         if ($timeQuestion && array_intersect($intents, ['horario', 'abierta'])) {
             $memory['pending'] = 'time';
@@ -173,9 +344,23 @@ class WhatsAppConversation
             if ($step === 'order') {
                 $productsRequested[] = 'pedido';
             }
-            $plan = $this->product($message, $text, $branch, $memory, $productsRequested, $indicator);
+            $productBranch = $branch;
+            if (!$choiceProductBranch && !$explicitBranch && !empty($memory['branch_id'])
+                && !preg_match('/\b(ahi|alli|esa|ese|misma|mismo)\b/', $text)
+                && !$this->catalog->isReference($text)) {
+                $startsWithGreeting = (bool) preg_match('/^(?:hola|ola|buenas|buenos dias|buenas tardes|buenas noches)\b/', $text);
+                $preliminary = $this->catalog->search($message);
+                if ($startsWithGreeting
+                    || ($preliminary->isNotEmpty() && (int) $preliminary->first()->id !== (int) ($memory['product_id'] ?? 0))
+                    || $this->catalog->hasRestrictedMatch($message, true)
+                ) {
+                    $productBranch = null;
+                }
+            }
+            $plan = $this->product($choiceProductBranch ? '' : $message, $text, $productBranch, $memory, $productsRequested, $indicator, $step === 'product');
         } else {
-            $plan = $this->branch($branches, $branch, $memory, $branchesRequested, $indicator, $location !== null);
+            $allDay = (bool) preg_match('/\b(24\s*(?:horas?|hrs?|h)|todo el dia|dia y noche)\b/', $text);
+            $plan = $this->branch($branches, $branch, $memory, $branchesRequested, $indicator, $location !== null, $allDay);
         }
 
         return $plan;
@@ -207,12 +392,41 @@ class WhatsAppConversation
             : null;
     }
 
-    private function branch(Collection $branches, ?Agencia $branch, array $memory, array $intents, string $indicator, bool $fromLocation): array
+    private function branch(Collection $branches, ?Agencia $branch, array $memory, array $intents, string $indicator, bool $fromLocation, bool $allDay = false): array
     {
         $now = CarbonImmutable::now(WhatsAppBranchDirectory::ZONE);
-        $date = $memory['date'] ? CarbonImmutable::parse($memory['date'], WhatsAppBranchDirectory::ZONE) : $now;
+        $date = !empty($memory['date']) ? CarbonImmutable::parse($memory['date'], WhatsAppBranchDirectory::ZONE) : $now;
+        if ($allDay) {
+            $matches = ($branch ? collect([$branch]) : $branches)->filter(function (Agencia $candidate) use ($date) {
+                $windows = $this->directory->scheduled($candidate, $date);
+                if ($windows !== null) {
+                    sort($windows);
+                    $end = '00:00';
+                    foreach ($windows as [$start, $finish]) {
+                        if ($start > $end) {
+                            return false;
+                        }
+                        $end = max($end, $finish);
+                    }
+                    return $end === '24:00';
+                }
+                return (bool) preg_match('/\b24\s*(?:horas?|hrs?|h)\b/i', (string) $candidate->horario);
+            });
+            $memory['branch_id'] = $matches->count() === 1 ? $matches->first()->id : null;
+            $memory['branch_confirmed'] = $matches->count() === 1;
+            $memory['pending'] = null;
+            $text = $matches->isEmpty()
+                ? 'Por ahora no tengo una sucursal registrada con atención de 24 horas para esa fecha. Puedes consultar el horario de una sucursal.'
+                : $matches->map(function (Agencia $candidate) use ($date) {
+                    $schedule = $this->directory->scheduled($candidate, $date) === null
+                        ? 'Su horario habitual registrado indica atención de 24 horas.'
+                        : 'Su horario programado para el ' . $date->format('d/m/Y') . ' cubre las 24 horas.';
+                    return "*$candidate->nombre*\n$schedule" . ($candidate->direccion ? "\nDirección: $candidate->direccion" : '');
+                })->implode("\n\n");
+            return $this->result($text, $memory, $indicator) + ['introduce' => false];
+        }
         $time = $memory['time'] ?? ($date->isSameDay($now) ? $now->format('H:i') : null);
-        $open = in_array('abierta', $intents, true);
+        $open = in_array('abierta', $intents, true) || !empty($memory['time']);
         $hours = $open || (bool) array_intersect(['horario', 'sucursales'], $intents);
         $address = (bool) array_intersect(['direccion', 'sucursales', 'cercana'], $intents);
         if (!$branch && in_array('cercana', $intents, true)) {
@@ -225,16 +439,81 @@ class WhatsAppConversation
             if ($branches->isEmpty()) {
                 return $this->result('Por ahora no tengo horarios de sucursales para compartir.', $memory, 'waiting');
             }
-            $messages = $this->directory->directoryMessages($branches, $date, $open ? $time : null);
+            $hoursOnly = $hours && !$open && !$address;
+            $addressOnly = $address && !$hours && !$open;
+            $customHeading = null;
+            if ($open && $time !== null && !in_array('sucursales', $intents, true)) {
+                $isRightNow = empty($memory['time']) && (empty($memory['date']) || $date->isSameDay($now));
+                $openCount = $branches->filter(fn (Agencia $candidate) =>
+                    $this->directory->isWithinHours($this->directory->scheduled($candidate, $date) ?? [], $time))->count();
+                $moment = $this->directory->formatMoment($date, $time);
+                if ($isRightNow && $openCount === $branches->count()) {
+                    $customHeading = "¡Gracias por tu consulta! 😊 En este momento (*$moment*, hora de Bolivia) todas nuestras sucursales están abiertas:";
+                } elseif ($isRightNow && $openCount > 0) {
+                    $customHeading = "¡Gracias por tu consulta! 😊 En este momento (*$moment*, hora de Bolivia) estas son nuestras sucursales en atención:";
+                } elseif ($openCount > 0) {
+                    $time12 = trim(preg_replace('/^\S+\s+/', '', $moment));
+                    $whenLabel = !empty($memory['date']) ? "el *$moment*" : "a las *$time12*";
+                    $customHeading = "¡Con gusto! 😊 Este es el estado de nuestras sucursales $whenLabel (hora de Bolivia):";
+                }
+            }
+            $messages = $this->directory->directoryMessages($branches, $date, $open ? $time : null, $hoursOnly, $addressOnly, $customHeading);
             $first = array_shift($messages);
             $plan = $this->result($first, $memory, $indicator) + ['introduce' => false];
             $plan['reply'][3] = array_map(fn ($message) => [$message, null], $messages);
 
+            if ($open && $time !== null && !in_array('sucursales', $intents, true)) {
+                $openBranches = $branches->filter(fn (Agencia $candidate) =>
+                    $this->directory->isWithinHours($this->directory->scheduled($candidate, $date) ?? [], $time))->values();
+                if ($openBranches->count() === 1) {
+                    $selected = $openBranches->first();
+                    if (!empty($memory['time'])) {
+                        $time12 = trim(preg_replace('/^\S+\s+/', '', $this->directory->formatMoment($date, $time)));
+                        $dirNote = trim((string) $selected->direccion) !== '' ? ' (📍 ' . trim((string) $selected->direccion) . ')' : '';
+                        $plan['reply'][0] = "¡Sí! 😊 A las *{$time12}* atiende nuestra sucursal *{$selected->nombre}*{$dirNote}.";
+                        $plan['reply'][3] = [];
+                    }
+                    $plan['compact_fallback'] = true;
+                    $plan['ai_context'] = array_replace($memory, ['branch_id' => $selected->id, 'branch_confirmed' => true]);
+                    $plan['ai_facts'] = [
+                        'atencion' => in_array(['00:00', '24:00'], $this->directory->scheduled($selected, $date) ?? [], true)
+                            ? "{$selected->nombre} tiene atención programada las 24 horas el " . $date->format('d/m/Y') . '.'
+                            : "El horario registrado de {$selected->nombre} indica atención a las $time.",
+                        'direccion' => $selected->direccion ? "Estamos en {$selected->direccion}." : 'La dirección está por confirmar.',
+                    ];
+                } elseif ($openBranches->isEmpty()) {
+                    $plan['compact_fallback'] = true;
+                    $hasUnverifiedHours = $branches->contains(fn (Agencia $candidate) => $this->directory->scheduled($candidate, $date) === null);
+                    $plan['ai_facts'] = [
+                        'atencion' => $hasUnverifiedHours
+                            ? "No tengo un horario verificado que confirme atención a las $time. ¿Qué sucursal te interesa?"
+                            : "Según los horarios registrados, ninguna sucursal tiene atención programada a las $time.",
+                    ];
+                }
+            }
+
             return $plan;
         }
 
+        $result = $this->formatSingleBranchReply($branches, $branch, $date, $time, $hours, $address, $open, !empty($memory['date']), !empty($memory['time']), $fromLocation);
+
+        return $this->result($result, $memory, $indicator);
+    }
+
+    public function formatSingleBranchReply(
+        Collection $branches,
+        Agencia $branch,
+        CarbonImmutable $date,
+        ?string $time,
+        bool $hours,
+        bool $address,
+        bool $open,
+        bool $hasDate,
+        bool $hasTime,
+        bool $fromLocation = false,
+    ): string {
         $result = $this->directory->details($branch, $hours, $address);
-        if ($hours && ($open || $memory['date'] || $memory['time'])) {
+        if ($hours && ($open || $hasDate || $hasTime)) {
             $windows = $this->directory->scheduled($branch, $date);
             if ($windows === null) {
                 $result .= "\nPor ahora solo tengo el horario informado. No puedo confirmar la atención para ese momento.";
@@ -243,7 +522,7 @@ class WhatsAppConversation
                 $label = $date->format('d/m/Y');
                 $ranges = array_map(fn ($window) => implode(' a ', $window), $windows);
                 $result .= "\nHorario programado para el $label: " . ($ranges ? implode(', ', $ranges) . '.' : 'sin atención programada.');
-                if ($time !== null && ($open || $memory['time'])) {
+                if ($time !== null && ($open || $hasTime)) {
                     $within = $this->directory->isWithinHours($windows, $time);
                     $result .= $within ? "\nEl horario indica atención a las $time." : "\nEl horario no indica atención a las $time.";
                     if (!$within && $open) {
@@ -260,17 +539,19 @@ class WhatsAppConversation
         if ($fromLocation) {
             $result = "La sucursal más cercana de las que tienen ubicación registrada es:\n$result";
         }
-        return $this->result($result, $memory, $indicator);
+
+        return $result;
     }
 
-    private function product(string $message, string $normalized, ?Agencia $branch, array $memory, array $intents, string $indicator): array
+    private function product(string $message, string $normalized, ?Agencia $branch, array $memory, array $intents, string $indicator, bool $fromProductPrompt = false): array
     {
+        $isBranchPick = $message === '' && $branch !== null;
         $order = in_array('pedido', $intents, true);
         $availability = in_array('disponibilidad', $intents, true);
         $priceRequested = in_array('precio', $intents, true);
-        $allBranches = !$branch && $availability && preg_match('/\b(todas las sucursales|en que sucursales|alguna sucursal)\b/', $normalized);
+        $allBranches = $availability && preg_match('/\b(todas las sucursales|en que sucursal(?:es)?|alguna sucursal)\b/', $normalized);
         $amountText = $this->language->normalize(preg_replace('/(?<=\d),(?=\d)/', '.', $message));
-        if (preg_match('/\b(?:hasta|maximo|presupuesto de) (\d{1,5}(?:[.,]\d{1,2})?) ?(?:bs\b|bolivianos?\b)/', $amountText, $budget)) {
+        if (preg_match('/\b(?:hasta|maximo|presupuesto de|(?:por )?menos de) (\d{1,5}(?:[.,]\d{1,2})?) ?(?:bs\b|bolivianos?\b)/', $amountText, $budget)) {
             $memory['budget'] = (float) str_replace(',', '.', $budget[1]);
             $priceRequested = true;
             $message = trim(str_replace($budget[0], '', $amountText));
@@ -297,21 +578,51 @@ class WhatsAppConversation
             $message = $this->directory->withoutBranch($message, $branch);
         }
         if ($allBranches) {
-            $message = preg_replace('/\b(todas las sucursales|en que sucursales|alguna sucursal)\b/', '', $this->language->normalize($message));
+            $message = preg_replace('/\b(todas las sucursales|en que sucursal(?:es)?|alguna sucursal)\b/', '', $this->language->normalize($message));
         }
-        $contextReference = $branch || preg_match('/\b(el de|la de|ese|esa|otra|otro|ahi|precio|stock)\b/', $normalized);
-        $matches = $product ? collect([$product]) : $this->catalog->search($message);
-        if ($matches->isEmpty() && $contextReference && isset($memory['product_id']) && $this->catalog->isReference($message)) {
-            $remembered = $this->catalog->find($memory['product_id']);
+        $contextReference = $allBranches || $branch || preg_match('/\b(el de|la de|ese|esa|otra|otro|ahi|precio|stock|cuanto cuesta)\b/', $normalized);
+        $alternative = preg_match('/\bmas (barat[oa]|economic[oa]|pequen[oa]|chic[oa])\b/', $normalized);
+        $smaller = (bool) preg_match('/\bmas (pequen[oa]|chic[oa])\b/', $normalized);
+        if ($isBranchPick && !empty($memory['product_id'])) {
+            $remembered = $this->catalog->find((int) $memory['product_id']);
             $matches = $remembered ? collect([$remembered]) : collect();
+        } elseif ($alternative && isset($memory['product_id'])) {
+            $reference = $this->catalog->find($memory['product_id']);
+            if (!$branch && !$smaller) {
+                return $this->result('¿En qué sucursal deseas comparar los precios?', $memory, 'waiting');
+            }
+            $matches = $reference ? $this->catalog->alternatives($reference, $branch, $smaller) : collect();
+            if ($matches->isEmpty()) {
+                return $this->result('Por ahora no encontré otra presentación autorizada que cumpla esa condición. El equipo puede ayudarte a revisarlo.', $memory);
+            }
+        } else {
+            $rawMatches = $product ? collect([$product]) : $this->catalog->search($message);
+            $matches = $product ? $rawMatches : $this->filterRejectedProducts($rawMatches, $normalized, $memory);
+        }
+        if (!$isBranchPick && !$fromProductPrompt && !$this->catalog->hasRestrictedMatch($message, true)) {
+            if ($this->isReservationRequest($normalized)) {
+                return $this->reservationMenuPlan($memory);
+            }
+            if ($this->isCommercialAssistanceRequest($normalized)) {
+                return $this->commercialAssistanceMenuPlan($memory, $normalized);
+            }
+        }
+        if ($matches->isEmpty() && isset($memory['product_id']) && ($message === '' || $this->catalog->isReference($message))) {
+            $remembered = $this->catalog->find((int) $memory['product_id']);
+            if ($remembered && $this->catalog->matchesRequestedFormAndGroup($message, $remembered)) {
+                $matches = collect([$remembered]);
+            }
         }
         if ($matches->isEmpty()) {
             if (!$choices && $this->catalog->isReference($message) && ($memory['pending'] ?? null) !== 'product') {
                 $memory['pending'] = 'product';
-                return $this->result('¿Qué producto y presentación buscas?', $memory, 'waiting');
+                return $this->result('¿Qué producto estás buscando?', $memory, 'waiting');
             }
-            return $this->handoff($memory, 'La consulta de producto necesita revisión del equipo', null,
-                'El equipo puede orientarte sobre cómo continuar con tu consulta. La dejé pendiente para revisión.');
+            if ($fromProductPrompt || $this->catalog->hasRestrictedMatch($message, true)) {
+                return $this->handoff($memory, 'La consulta de producto necesita revisión del equipo', $branch?->id,
+                    'El equipo puede orientarte sobre cómo continuar con tu consulta. La dejé pendiente para revisión.');
+            }
+            return $this->unenabledProductMenuPlan($memory);
         }
         if (isset($memory['budget']) && $branch && $priceRequested) {
             $matches = $matches->filter(function (Product $candidate) use ($branch, $memory) {
@@ -325,9 +636,12 @@ class WhatsAppConversation
         if ($matches->count() > 1) {
             $memory['product_choices'] = $matches->pluck('id')->all();
             $memory['pending'] = 'presentation';
-            $options = $matches->values()->map(fn (Product $item, $index) => ($index + 1) . ". $item->nombre")->implode("\n");
-            return $this->result("¿Cuál presentación buscas? Responde con su número.\n$options", $memory, 'waiting')
-                + ['products' => $memory['product_choices']];
+            $memory['pending_availability'] = $availability;
+            $memory['pending_price'] = $priceRequested;
+            $plan = $this->result('Encontré estas opciones disponibles. Elige el producto que buscas:', $memory, 'waiting')
+                + ['products' => $memory['product_choices'], 'introduce' => false];
+            $plan['reply'][2] = $this->buildProductChoiceInteractive($matches);
+            return $plan;
         }
         $product = $matches->first();
         if (($memory['product_id'] ?? null) !== $product->id && !isset($quantity[1])) {
@@ -338,6 +652,9 @@ class WhatsAppConversation
         $memory['pending'] = null;
         if ($allBranches && !$priceRequested && !$order) {
             $available = $this->availableBranches($product, $memory['quantity'] ?? 1);
+            $only = $available->count() === 1 ? $this->directory->active()->firstWhere('nombre', $available->first()) : null;
+            $memory['branch_id'] = $only?->id;
+            $memory['branch_confirmed'] = $only !== null;
             $details = $available->isNotEmpty()
                 ? 'Disponibilidad registrada en ' . $available->implode(', ') . '.'
                 : 'Por ahora no puedo confirmar disponibilidad en las sucursales.';
@@ -345,20 +662,47 @@ class WhatsAppConversation
         }
         if (!$branch && ($order || $availability || $priceRequested)) {
             $memory['pending'] = 'product_branch';
-            return $this->result("Encontré *$product->nombre*. ¿En qué sucursal deseas consultarlo?", $memory, 'waiting')
-                + ['products' => [$product->id]];
+            $memory['pending_availability'] = $availability;
+            $memory['pending_price'] = $priceRequested;
+            $memory['branch_id'] = null;
+            $memory['branch_confirmed'] = false;
+
+            $quantity = $memory['quantity'] ?? 1;
+            $branchesWithStock = $this->directory->active()
+                ->filter(fn (Agencia $b) => $this->catalog->availability($product, $b, $quantity) === true)
+                ->values();
+            $interactive = $this->buildProductBranchInteractive($product, $branchesWithStock, $priceRequested);
+
+            $plan = $this->result(
+                "¡Con gusto! Encontré *$product->nombre*. ¿En qué sucursal deseas consultar su disponibilidad" . ($priceRequested ? ', precio' : '') . ' y dirección?',
+                $memory,
+                'waiting'
+            ) + [
+                'products' => [$product->id],
+                'preserve_interactive' => true,
+                'introduce' => false,
+                'product_image' => $this->catalog->imageUrl($product),
+                'product_image_name' => $this->catalog->imageFilename($product),
+            ];
+            if ($interactive) {
+                $plan['reply'][2] = $interactive;
+            }
+            return $plan;
         }
         if ($order) {
             return $this->handoff($memory, 'Solicitud sobre un producto autorizado, pendiente de revisión', null);
         }
-        $lines = ["*$product->nombre*"];
+        $lines = ['producto' => "*$product->nombre*"];
         if ($branch) {
-            $lines[] = "Sucursal: $branch->nombre.";
+            $lines['sucursal'] = "Sucursal: $branch->nombre.";
+            if (trim((string) $branch->direccion) !== '') {
+                $lines['direccion'] = 'Dirección: ' . trim((string) $branch->direccion) . '.';
+            }
         }
         if ($availability) {
             $quantity = $memory['quantity'] ?? 1;
             $confirmed = $this->catalog->availability($product, $branch, $quantity);
-            $lines[] = match ($confirmed) {
+            $lines['existencias'] = match ($confirmed) {
                 true => $quantity > 1 ? "El inventario indica disponibilidad para $quantity unidades." : 'El inventario indica disponibilidad.',
                 false => $quantity > 1 ? 'El inventario no indica disponibilidad para esa cantidad.' : 'El inventario no indica disponibilidad.',
                 null => 'Por ahora no puedo confirmar la disponibilidad.',
@@ -366,15 +710,402 @@ class WhatsAppConversation
             if ($confirmed === false) {
                 $other = $this->availableBranches($product, $quantity, $branch->id);
                 if ($other->isNotEmpty()) {
-                    $lines[] = 'Disponible según inventario en ' . $other->implode(', ') . '.';
+                    $lines['otras_sucursales'] = 'Disponible según inventario en ' . $other->implode(', ') . '.';
                 }
             }
         }
         if ($priceRequested) {
             $price = $this->catalog->price($product, $branch);
-            $lines[] = $price ? "Precio en sucursal: Bs $price." : 'El precio se puede consultar con el equipo.';
+            $lines['precio'] = $price ? "Precio en sucursal: Bs $price." : 'El precio se puede consultar con el equipo.';
+            if ((in_array('promociones', $intents, true) || preg_match('/\b(promoci(?:on|ones)|promos?|ofertas?|descuentos?|rebajas?)\b/', $normalized)) && $branch) {
+                $promotion = $this->catalog->promotion($product, $branch);
+                $lines['promocion'] = $promotion ? "Promoción aplicable: $promotion." : 'Por ahora no tengo una promoción aplicable confirmada.';
+            }
         }
-        return $this->result(implode("\n", $lines), $memory, $indicator) + ['products' => [$product->id]];
+        if ($branch && $availability && !$priceRequested && !$order && count($lines) >= 3 && !$this->catalog->isReference($normalized)) {
+            // Natural complete wording when user picked/confirmed a branch for product availability
+        }
+        if ($isBranchPick && $branch) {
+            $niceLines = ["¡Con gusto! 😊 Te confirmo los datos de *{$product->nombre}* en *{$branch->nombre}*:"];
+            if (isset($lines['existencias'])) {
+                $friendlyStock = match ($confirmed ?? null) {
+                    true => ($quantity ?? 1) > 1
+                        ? "¡Sí, contamos con disponibilidad para {$quantity} unidades!"
+                        : '¡Sí, contamos con disponibilidad en esta sucursal!',
+                    false => 'Por el momento no contamos con disponibilidad en esta sucursal.',
+                    default => $lines['existencias'],
+                };
+                $niceLines[] = "• *Disponibilidad:* {$friendlyStock}";
+            }
+            if (!empty($lines['otras_sucursales'])) {
+                $niceLines[] = "• *Alternativas:* {$lines['otras_sucursales']}";
+            }
+            if (trim((string) $branch->direccion) !== '') {
+                $niceLines[] = '• *Dirección:* ' . trim((string) $branch->direccion);
+            }
+            if (isset($lines['precio'])) {
+                $niceLines[] = "• *Precio:* " . str_replace('Precio en sucursal: ', '', $lines['precio']);
+            }
+            $niceLines[] = $priceRequested
+                ? '¿Deseas consultar otra sucursal o algún otro producto?'
+                : '¿Te gustaría saber también su precio en esta sucursal o revisar otra?';
+            unset($memory['pending_availability'], $memory['pending_price']);
+            return $this->result(implode("\n", $niceLines), $memory, $indicator) + [
+                'products' => [$product->id],
+                'introduce' => false,
+                'product_image' => $this->catalog->imageUrl($product),
+                'product_image_name' => $this->catalog->imageFilename($product),
+                'ai_facts' => ['producto' => "Producto: $product->nombre."] + $lines,
+            ];
+        }
+        unset($memory['pending_availability'], $memory['pending_price']);
+        return $this->result(implode("\n", $lines), $memory, $indicator) + [
+            'products' => [$product->id],
+            'product_image' => $this->catalog->imageUrl($product),
+            'product_image_name' => $this->catalog->imageFilename($product),
+            'ai_facts' => ['producto' => "Producto: $product->nombre."] + $lines,
+        ];
+    }
+
+    public function greetingSuggestionsPlan(array $memory): array
+    {
+        $text = "¡Hola! 😊 Qué gusto saludarte, bienvenido a *Farmacias Santidad Divina*.\n¿En qué podemos ayudarte?";
+        $interactive = [
+            'type' => 'list',
+            'body' => ['text' => $text],
+            'action' => [
+                'button' => 'Ver sugerencias',
+                'sections' => [[
+                    'title' => 'Sugerencias rápidas',
+                    'rows' => [
+                        [
+                            'id' => 'support:greet:branches',
+                            'title' => 'Ver sucursales',
+                            'description' => 'Ubicaciones y direcciones de nuestras sucursales',
+                        ],
+                        [
+                            'id' => 'support:greet:hours',
+                            'title' => 'Horarios de atención',
+                            'description' => 'Sucursales abiertas ahora, horarios y feriados',
+                        ],
+                        [
+                            'id' => 'support:greet:products',
+                            'title' => 'Consultar productos',
+                            'description' => 'Disponibilidad y precio de productos autorizados',
+                        ],
+                        [
+                            'id' => 'support:greet:complaints',
+                            'title' => 'Reclamos',
+                            'description' => 'Registrar un reclamo o hablar con el equipo',
+                        ],
+                    ],
+                ]],
+            ],
+        ];
+        $plan = $this->result($text, $memory, 'automatic') + [
+            'introduce' => false,
+            'preserve_interactive' => true,
+            'ai_facts' => ['identidad' => 'Te atiende Farmacias Santidad Divina.'],
+        ];
+        $plan['reply'][2] = $interactive;
+
+        return $plan;
+    }
+
+    public function isReservationRequest(string $normalized): bool
+    {
+        return (bool) preg_match('/\b(reserv(?:a|as|ar|o|amos|arlo|arla|arlos|arlas)?|apartar|apartado|separar(?:me|lo|la)?)\b/', $normalized);
+    }
+
+    public function isCommercialAssistanceRequest(string $normalized): bool
+    {
+        return (bool) preg_match(
+            '/\b(devoluci(?:on|ones)|devolver|cambiar\s+(?:un|el|mi)\s+(?:producto|medicamento)|(?:al\s+)?por\s+mayor|cotizaci(?:on|ones)|cotizar|convenios?|licita\w*|institucional\w*|vacantes?|empleo|trabajo|curriculum|postular)\b/',
+            $normalized
+        );
+    }
+
+    public function commercialAssistanceMenuPlan(array $memory, string $normalized): array
+    {
+        if (preg_match('/\b(devoluci(?:on|ones)|devolver|cambiar)\b/', $normalized)) {
+            return $this->productOptionsMenuPlan(
+                $memory,
+                "Para consultas sobre cambios o devoluciones y revisar el detalle de tu compra de forma personalizada, podemos derivarte con un Profesional Farmacéutico.\n\nElige una opción para continuar:",
+                'Para cambios o devoluciones podemos derivarte con un Profesional Farmacéutico. Elige una opción:'
+            );
+        }
+        if (preg_match('/\b(por\s+mayor|cotiza\w*|convenios?|licita\w*|institucional\w*)\b/', $normalized)) {
+            return $this->productOptionsMenuPlan(
+                $memory,
+                "Para cotizaciones, compras al por mayor o atención institucional personalizada, podemos comunicarte con un Profesional Farmacéutico o miembro de nuestro equipo.\n\nElige una opción para continuar:",
+                'Para cotizaciones o compras por mayor ofrecemos atención personalizada. Elige una opción:'
+            );
+        }
+
+        return $this->productOptionsMenuPlan(
+            $memory,
+            "Para este tipo de consultas administrativas o personalizadas, podemos comunicarte con nuestro equipo.\n\nElige una opción para continuar:",
+            'Para consultas personalizadas podemos comunicarte con nuestro equipo. Elige una opción:'
+        );
+    }
+
+    public function reservationMenuPlan(array $memory): array
+    {
+        return $this->productOptionsMenuPlan(
+            $memory,
+            "Por este canal automatizado no gestionamos reservas directas de productos. Para este tipo de solicitudes y brindarte una atención personalizada según disponibilidad en sucursal, podemos derivarte con un Profesional Farmacéutico.\n\nElige una opción para continuar:",
+            'Para gestionar reservas y brindarte atención personalizada, podemos derivarte con un Profesional Farmacéutico. Elige una opción:'
+        );
+    }
+
+    public function unenabledProductMenuPlan(array $memory): array
+    {
+        return $this->productOptionsMenuPlan(
+            $memory,
+            "Por el momento no tenemos habilitada la respuesta automática para esa presentación o producto específico 😊. Si deseas, elige *Profesional Farmacéutico* aquí abajo para confirmarte su disponibilidad o alternativas en sucursal:\n\nElige una opción para continuar:",
+            'Por el momento no tenemos habilitada la respuesta automática para este producto. Elige una opción:'
+        );
+    }
+
+    public function filterRejectedProducts(Collection $matches, string $normalizedQuery, array $memory): Collection
+    {
+        $rejectedIds = array_map('intval', $memory['rejected_product_ids'] ?? []);
+        if (!$rejectedIds || $matches->isEmpty()) {
+            return $matches;
+        }
+        $queryWords = array_values(array_filter(preg_split('/[^a-z0-9]+/', $normalizedQuery), fn ($w) => strlen($w) >= 3));
+
+        return $matches->filter(function (Product $candidate) use ($rejectedIds, $queryWords) {
+            if (!in_array((int) $candidate->id, $rejectedIds, true)) {
+                return true;
+            }
+            $candWords = array_values(array_filter(
+                preg_split('/[^a-z0-9]+/', $this->language->normalize((string) $candidate->nombre)),
+                fn ($w) => strlen($w) >= 3
+            ));
+            return count(array_intersect($queryWords, $candWords)) >= min(3, max(2, count($candWords)));
+        })->values();
+    }
+
+    public function handleProductRejection(string $cleanMessage, string $normalized, array $memory): ?array
+    {
+        if (!WhatsAppIntentDetector::isProductRejectionText($normalized)) {
+            return null;
+        }
+        $rejectedId = (int) ($memory['product_id'] ?? 0);
+        $rejectedChoices = array_map('intval', $memory['product_choices'] ?? []);
+        $excludedIds = array_values(array_unique(array_filter([
+            ...array_map('intval', $memory['rejected_product_ids'] ?? []),
+            $rejectedId,
+            ...$rejectedChoices,
+        ])));
+        $memory['rejected_product_ids'] = array_slice($excludedIds, -10);
+        $rejectedProduct = $rejectedId > 0 ? $this->catalog->find($rejectedId) : null;
+
+        $afterRejection = WhatsAppIntentDetector::stripProductRejectionPhrase($normalized);
+        if ($afterRejection !== '') {
+            $newMatches = $this->catalog->search($afterRejection)
+                ->reject(fn (Product $p) => in_array((int) $p->id, $excludedIds, true))
+                ->values();
+            if ($newMatches->isNotEmpty()) {
+                unset($memory['product_id'], $memory['quantity'], $memory['budget']);
+                $memory['product_choices'] = [];
+                $memory['branch_id'] = null;
+                $memory['branch_confirmed'] = false;
+                $memory['pending'] = null;
+
+                return ['re_search' => $afterRejection, 'memory' => $memory];
+            }
+        }
+
+        $remainingTerms = $afterRejection !== '' ? $this->catalog->searchTerms($afterRejection) : [];
+        if ($remainingTerms === [] && $rejectedProduct && empty($rejectedChoices)) {
+            $siblings = $this->catalog->relatedPresentations($rejectedProduct, $excludedIds);
+            if ($siblings->isNotEmpty()) {
+                unset($memory['product_id'], $memory['quantity']);
+                $memory['branch_id'] = null;
+                $memory['branch_confirmed'] = false;
+                $memory['product_choices'] = $siblings->pluck('id')->all();
+                $memory['pending'] = 'presentation';
+                $memory['pending_availability'] = true;
+                $text = "¡Entendido, disculpa la confusión! 😊 Descartamos *{$rejectedProduct->nombre}*.\n\nTambién contamos con estas otras opciones disponibles; elige la que buscas o escríbeme el nombre exacto del producto:";
+                $plan = $this->result($text, $memory, 'waiting') + [
+                    'products' => $memory['product_choices'],
+                    'introduce' => false,
+                ];
+                $plan['reply'][2] = $this->buildProductChoiceInteractive($siblings);
+
+                return ['plan' => $plan];
+            }
+        }
+
+        unset($memory['product_id'], $memory['quantity']);
+        $memory['product_choices'] = [];
+        $memory['branch_id'] = null;
+        $memory['branch_confirmed'] = false;
+        $discardedNote = $rejectedProduct ? "Descartamos *{$rejectedProduct->nombre}*." : 'Descartamos esa opción.';
+        $text = $remainingTerms !== []
+            ? "¡Entendido, disculpa la confusión! 😊 {$discardedNote} Esa presentación específica no me figura habilitada de forma automática, pero podemos derivarte con un *Profesional Farmacéutico* para verificarla en sucursal (o escríbeme si buscas otro producto):\n\nElige una opción o escribe el nombre del producto:"
+            : "¡Entendido, disculpa la confusión! 😊 {$discardedNote}\n\nPor favor escríbeme con más detalle el nombre, marca o presentación del producto que buscas (por ejemplo en jarabe, sobres o cápsulas), o elige *Profesional Farmacéutico* aquí abajo para ayudarte personalmente:";
+        $bodyText = $remainingTerms !== []
+            ? 'Esa presentación requiere atención personalizada con un Profesional Farmacéutico. Elige una opción o escribe otro producto:'
+            : 'Escríbeme el nombre exacto del producto que buscas o elige una opción de atención:';
+        $plan = $this->productOptionsMenuPlan($memory, $text, $bodyText);
+        $plan['context']['pending'] = 'product';
+
+        return ['plan' => $plan];
+    }
+
+    private function productOptionsMenuPlan(array $memory, string $text, string $bodyText): array
+    {
+        $memory['pending'] = null;
+        $interactive = [
+            'type' => 'list',
+            'body' => ['text' => $bodyText],
+            'action' => [
+                'button' => 'Elegir opción',
+                'sections' => [[
+                    'title' => 'Opciones de atención',
+                    'rows' => [
+                        [
+                            'id' => 'support:product:pharmacist',
+                            'title' => 'Profesional Farmacéutico',
+                            'description' => 'Deseo hablar con un Profesional Farmacéutico',
+                        ],
+                        [
+                            'id' => 'support:product:branches',
+                            'title' => 'Ver sucursales',
+                            'description' => 'Consultar sucursales y direcciones',
+                        ],
+                        [
+                            'id' => 'support:product:hours',
+                            'title' => 'Ver horarios',
+                            'description' => 'Consultar horarios de atención',
+                        ],
+                        [
+                            'id' => 'support:product:promotions',
+                            'title' => 'Ver promociones',
+                            'description' => 'Ver promociones y descuentos vigentes',
+                        ],
+                    ],
+                ]],
+            ],
+        ];
+        $plan = $this->result($text, $memory, 'waiting') + ['introduce' => false];
+        $plan['reply'][2] = $interactive;
+
+        return $plan;
+    }
+
+    public function buildProductChoiceInteractive(Collection $matches): array
+    {
+        $rows = $matches->values()->take(10)->map(function (Product $item) {
+            $full = trim($item->nombre . ($item->marca ? " · {$item->marca}" : ''));
+            return [
+                'id' => "support:prod:{$item->id}",
+                'title' => mb_substr(trim((string) $item->nombre), 0, 24),
+                'description' => mb_substr($full, 0, 72),
+            ];
+        })->all();
+
+        return [
+            'type' => 'list',
+            'body' => ['text' => 'Encontré estas opciones disponibles. Elige el producto que buscas:'],
+            'action' => [
+                'button' => 'Elegir producto',
+                'sections' => [[
+                    'title' => 'Productos encontrados',
+                    'rows' => $rows,
+                ]],
+            ],
+        ];
+    }
+
+    public function buildProductBranchInteractive(Product $product, Collection $branchesWithStock, bool $priceRequested): ?array
+    {
+        $optionsBranches = $branchesWithStock->isNotEmpty() ? $branchesWithStock : $this->directory->active();
+        if ($optionsBranches->isEmpty()) {
+            return null;
+        }
+        if ($optionsBranches->count() <= 3) {
+            $buttons = $optionsBranches->map(fn (Agencia $b) => [
+                'type' => 'reply',
+                'reply' => ['id' => "support:branch:$b->id", 'title' => mb_substr($b->nombre, 0, 20)],
+            ])->all();
+
+            return [
+                'type' => 'button',
+                'body' => ['text' => 'Elige una sucursal para ver disponibilidad' . ($priceRequested ? ', precio' : '') . " y dirección de {$product->nombre}:"],
+                'action' => ['buttons' => $buttons],
+            ];
+        }
+        $rows = $optionsBranches->take(10)->map(function (Agencia $b) use ($branchesWithStock) {
+            $shortTitle = $this->shortBranchTitle($b->nombre);
+            $stockTag = $branchesWithStock->contains('id', $b->id) ? 'Disponible' : 'Consultar';
+            $desc = mb_strlen($b->nombre) > 22
+                ? "{$stockTag} · {$b->nombre} · " . ($b->direccion ?: '')
+                : "{$stockTag} · " . ($b->direccion ?: $b->nombre);
+
+            return [
+                'id' => "support:branch:$b->id",
+                'title' => $shortTitle,
+                'description' => mb_substr(trim($desc, ' ·'), 0, 72),
+            ];
+        })->all();
+
+        return [
+            'type' => 'list',
+            'body' => ['text' => "Elige una sucursal para consultar {$product->nombre}."],
+            'action' => ['button' => 'Elegir sucursal', 'sections' => [['title' => 'Sucursales disponibles', 'rows' => $rows]]],
+        ];
+    }
+
+    private function shortBranchTitle(string $name): string
+    {
+        $clean = trim($name);
+        if (mb_strlen($clean) <= 24) {
+            return $clean;
+        }
+        if (preg_match('/\(([^)]+)\)/u', $clean, $m) && mb_strlen(trim($m[1])) >= 4 && mb_strlen(trim($m[1])) <= 24) {
+            return trim($m[1]);
+        }
+
+        return mb_substr($clean, 0, 24);
+    }
+
+    private function resolvePharmacistHandoff(Collection $branches, ?int $defaultBranch): array
+    {
+        $now = CarbonImmutable::now(WhatsAppBranchDirectory::ZONE);
+        $hhmm = $now->format('H:i');
+        $isNightShift = $hhmm >= '22:00' || $hhmm < '08:00';
+        if ($isNightShift) {
+            $branch24h = $branches->first(function (Agencia $candidate) use ($now) {
+                $windows = $this->directory->scheduled($candidate, $now);
+                if ($windows !== null) {
+                    sort($windows);
+                    $end = '00:00';
+                    foreach ($windows as [$start, $finish]) {
+                        if ($start > $end) {
+                            return false;
+                        }
+                        $end = max($end, $finish);
+                    }
+                    return $end === '24:00';
+                }
+                return (bool) preg_match('/\b24\s*(?:horas?|hrs?|h)\b/i', (string) $candidate->horario);
+            });
+            if ($branch24h) {
+                return [
+                    (int) $branch24h->id,
+                    "Tu consulta está siendo derivada a un *Profesional Farmacéutico* de nuestra sucursal de atención las 24 horas (*{$branch24h->nombre}*) para que puedas ser atendido en breve.",
+                ];
+            }
+        }
+
+        return [
+            $defaultBranch,
+            'Tu consulta está siendo derivada a un *Profesional Farmacéutico* para que puedas ser atendido en breve.',
+        ];
     }
 
     private function availableBranches(Product $product, int $quantity, ?int $except = null): Collection
@@ -391,8 +1122,8 @@ class WhatsAppConversation
 
     private function handoff(array $memory, string $reason, ?int $branch, ?string $text = null): array
     {
-        return ['reply' => [$text ?? 'Tu consulta quedó pendiente para que una persona del equipo pueda continuar contigo.', null],
+        return ['reply' => [$text ?? '¡Con gusto! 😊 Enseguida te comunicamos con una persona de nuestro equipo para atenderte personalmente.', null],
             'context' => [], 'indicator' => 'human', 'reason' => $reason,
-            'branch' => $branch ?? (!empty($memory['branch_confirmed']) ? $memory['branch_id'] : null)];
+            'branch' => $branch];
     }
 }

@@ -19,14 +19,22 @@ class WhatsAppTestReplies
             && trim((string) config('services.whatsapp_webhook.access_token')) !== '';
     }
 
-    public function send(string $recipient, string $text, ?array $interactive = null): array
+    public function send(string $recipient, string $text, ?array $interactive = null, ?string $imageUrl = null): array
     {
         $version = config('services.whatsapp_webhook.graph_version');
         $url = 'https://graph.facebook.com/' . $version . '/' . $this->phoneId() . '/messages';
+        $validHttpsImage = is_string($imageUrl) && str_starts_with($imageUrl, 'https://') && filter_var($imageUrl, FILTER_VALIDATE_URL);
 
-        $message = $interactive === null
-            ? ['type' => 'text', 'text' => ['body' => $text]]
-            : ['type' => 'interactive', 'interactive' => $interactive];
+        if ($interactive !== null) {
+            if ($validHttpsImage && ($interactive['type'] ?? '') === 'button' && empty($interactive['header'])) {
+                $interactive['header'] = ['type' => 'image', 'image' => ['link' => $imageUrl]];
+            }
+            $message = ['type' => 'interactive', 'interactive' => $interactive];
+        } elseif ($validHttpsImage && mb_strlen($text) <= 1024) {
+            $message = ['type' => 'image', 'image' => ['link' => $imageUrl, 'caption' => $text]];
+        } else {
+            $message = ['type' => 'text', 'text' => ['body' => $text]];
+        }
 
         try {
             $response = Http::withToken(config('services.whatsapp_webhook.access_token'))

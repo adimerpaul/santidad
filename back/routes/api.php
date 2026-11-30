@@ -36,6 +36,9 @@ use App\Http\Controllers\WhatsAppTestWebhookController;
 */
 
 // --- Notificaciones (públicas si así lo quieres) ---
+Route::post('/internal/whatsapp-ai/execute', [\App\Http\Controllers\WhatsAppAiInternalController::class, 'execute'])
+    ->middleware([\App\Http\Middleware\AuthenticateWhatsAppAi::class, 'throttle:600,1,whatsapp-ai-internal']);
+
 Route::get('/notificaciones/{agencia}', [NotificacionController::class, 'index']);
 Route::get('/notificaciones-enviadas/{agencia}', [NotificacionController::class, 'enviadas']);
 Route::put('/notificaciones/{id}/leer', [NotificacionController::class, 'marcarComoLeida']);
@@ -122,6 +125,15 @@ Route::group(['middleware' => 'auth:sanctum'], function () {
         Route::get('/', 'show');
         Route::put('/', 'update');
         Route::post('connection', 'probe');
+        Route::post('preview', 'preview');
+        Route::delete('preview/{session}', 'resetPreview')->whereUuid('session');
+        Route::post('events/{id}/recover', 'recover')->whereUuid('id');
+    });
+    Route::prefix('support/bot-catalog')->controller(\App\Http\Controllers\WhatsAppBotCatalogController::class)->middleware('throttle:60,1,support-bot-catalog')->group(function () {
+        Route::get('overview', 'overview');
+        Route::get('products', 'products');
+        Route::patch('products/{id}', 'updateProduct')->whereNumber('id');
+        Route::post('bulk', 'bulkUpdate');
     });
 
     Route::apiResource('publicidad', App\Http\Controllers\PublicidadController::class);

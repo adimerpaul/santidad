@@ -65,7 +65,7 @@
       <span style="font-size:14px;font-weight:700;color:#d6006c;margin-top:auto;position:relative">Ver productos →</span>
       <span class="promo-ball" aria-hidden="true"></span>
     </a>
-    <a href="https://wa.me/{{ $T::WHATSAPP }}?text={{ rawurlencode('Hola, quiero cotizar estos productos / esta receta:') }}" target="_blank" rel="noopener" class="promo white">
+    <a href="https://wa.me/{{ $T::centralWhatsApp() }}?text={{ rawurlencode('Hola, quiero cotizar estos productos / esta receta:') }}" target="_blank" rel="noopener" class="promo white">
       <span class="icon-sq"><i class="ph-duotone ph-file-text"></i></span>
       <span style="font-size:20px;font-weight:800;letter-spacing:-.01em">Envía tu receta</span>
       <span class="muted" style="font-size:14.5px;line-height:1.5">Mándanos una foto por WhatsApp y te decimos qué tenemos y cuánto cuesta.</span>

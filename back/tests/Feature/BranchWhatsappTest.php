@@ -8,9 +8,12 @@ use Tests\TestCase;
 
 class BranchWhatsappTest extends TestCase
 {
-    public function test_contacts_preserve_short_links_and_show_both_shifts(): void
+    public function test_contacts_use_unified_central_whatsapp_with_branch_consultation_link(): void
     {
-        config(['cache.default' => 'array']);
+        config([
+            'cache.default' => 'array',
+            'services.whatsapp_webhook.central_number' => '59172319869',
+        ]);
         Cache::put('tienda_web_agencias', [[
             'id' => 1, 'nombre' => 'Sucursal prueba', 'direccion' => 'Oruro',
             'whatsapp' => 'https://walink.co/224178',
@@ -19,12 +22,16 @@ class BranchWhatsappTest extends TestCase
 
         $branches = app(TiendaWebService::class)->sucursales();
         $branch = $branches->first();
-        $this->assertSame('', $branch->whatsapp);
-        $this->assertSame('https://walink.co/224178', $branch->whatsappHref);
-        $this->assertSame('https://wa.me/59172319869', $branch->whatsappTurno2Href);
+        $this->assertSame('59172319869', $branch->whatsapp);
+        $this->assertSame(
+            'https://wa.me/59172319869?text=' . rawurlencode('Hola, deseo realizar una consulta en la sucursal Sucursal prueba: '),
+            $branch->whatsappHref
+        );
+        $this->assertNull($branch->whatsappTurno2Href);
         $html = view('tienda.partials.sucursales', ['sucursales' => $branches])->render();
-        $this->assertStringContainsString('WhatsApp <strong>Turno 1</strong>', $html);
-        $this->assertStringContainsString('WhatsApp <strong>Turno 2</strong>', $html);
-        $this->assertStringNotContainsString('https://wa.me/224178', $html);
+        $this->assertStringContainsString('Consultar en esta <strong>sucursal</strong>', $html);
+        $this->assertStringNotContainsString('Turno 1', $html);
+        $this->assertStringNotContainsString('Turno 2', $html);
+        $this->assertStringNotContainsString('https://walink.co/224178', $html);
     }
 }

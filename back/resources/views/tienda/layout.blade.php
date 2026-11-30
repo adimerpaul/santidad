@@ -4,7 +4,7 @@
   $descripcion = trim($__env->yieldContent('description')) ?: 'Farmacias Santidad Divina en Oruro: medicamentos, dermocosmética, cuidado de mamá y bebé y vitaminas a precio solidario. Atención 24 horas, stock por sucursal y pedidos por WhatsApp.';
   $canonical = trim($__env->yieldContent('canonical')) ?: url()->current();
   $ogImage = trim($__env->yieldContent('og_image')) ?: asset('tienda/logo.png');
-  $wa = T::WHATSAPP;
+  $wa = T::centralWhatsApp();
   $redes = [
     'facebook'  => 'https://www.facebook.com/farmacia.santidaddivina',
     'instagram' => 'https://www.instagram.com/farmacias_santidad_divina/',

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -103,20 +102,10 @@ class _NuevoPedidoViewState extends State<NuevoPedidoView> {
       }
     }
 
-    // El pedido va al WhatsApp de la agencia seleccionada (con prefijo 591);
-    // si la agencia no tiene número, se usa el general del .env
-    var destino = numeroWhatsApp(sucursal.whatsapp);
-    if (destino.isEmpty) {
-      destino = numeroWhatsApp(dotenv.env['WHATSAPP'] ?? '');
-    }
-    if (destino.isEmpty) {
-      showToast(
-        context,
-        'No hay un número de WhatsApp configurado',
-        icon: Icons.error_outline,
-      );
-      return;
-    }
+    // El pedido se envía al WhatsApp central para enrutarse a la bandeja de la sucursal
+    final destino = whatsappCentralNumero(
+      sucursal.whatsappCentral.isNotEmpty ? sucursal.whatsappCentral : null,
+    );
 
     // El pedido se registra en la tabla `orders` del backend y el número
     // que genera el servidor (PEDIDOWEB_Nº…) es el código del pedido:

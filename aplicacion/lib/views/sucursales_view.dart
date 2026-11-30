@@ -19,14 +19,14 @@ class SucursalesView extends StatefulWidget {
 class _SucursalesViewState extends State<SucursalesView> {
   final _mapCtl = LeafletMapController();
 
-  Future<void> _abrirWhatsApp(String numero) async {
-    final limpio = numeroWhatsApp(numero);
-    if (limpio.isEmpty) {
-      showToast(context, 'Esta sucursal no tiene WhatsApp registrado',
-          icon: Icons.error_outline);
-      return;
-    }
-    final uri = Uri.parse('https://wa.me/$limpio');
+  Future<void> _abrirWhatsApp(Sucursal s) async {
+    final central = whatsappCentralNumero(
+      s.whatsappCentral.isNotEmpty ? s.whatsappCentral : s.whatsapp,
+    );
+    final url = s.whatsappConsultaUrl.trim().isNotEmpty
+        ? s.whatsappConsultaUrl.trim()
+        : 'https://wa.me/$central?text=${Uri.encodeComponent(mensajeConsultaSucursal(s.nombre))}';
+    final uri = Uri.parse(url);
     if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
       if (mounted) {
         showToast(context, 'No se pudo abrir WhatsApp',
@@ -175,7 +175,7 @@ class _SucursalesViewState extends State<SucursalesView> {
                         texto: 'WhatsApp',
                         bg: AppColors.wa,
                         fg: Colors.white,
-                        onTap: () => _abrirWhatsApp(s.whatsapp),
+                        onTap: () => _abrirWhatsApp(s),
                       ),
                     ),
                     const SizedBox(width: 8),

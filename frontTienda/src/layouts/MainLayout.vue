@@ -680,7 +680,8 @@ export default defineComponent({
       mensaje += `💳 *TOTAL: Bs. ${this.formatTotal(totalPedido)}*\n\n`
       mensaje += 'Por favor, confirmen mi pedido. ¡Gracias! 😊'
 
-      const wa = `https://wa.me/59172319869?text=${encodeURIComponent(mensaje)}`
+      const centralWa = String(this.sucursales?.[0]?.whatsapp_central || '59172319869').replace(/\D/g, '') || '59172319869'
+      const wa = `https://wa.me/${centralWa}?text=${encodeURIComponent(mensaje)}`
       window.open(wa, '_blank')
     },
     // ===== Predictivo (migrado del Index) =====

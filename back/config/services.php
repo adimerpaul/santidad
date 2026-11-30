@@ -47,6 +47,7 @@ return [
     ],
 
     'whatsapp_webhook' => [
+        'central_number' => env('WHATSAPP_CENTRAL_NUMBER', '59172319869'),
         'verify_token' => env('WHATSAPP_VERIFY_TOKEN'),
         'app_secret' => env('WHATSAPP_APP_SECRET'),
         'test_phone_number_id' => env('WHATSAPP_TEST_PHONE_NUMBER_ID'),
@@ -60,15 +61,15 @@ return [
     ],
 
     'whatsapp_ai' => [
+        'transport' => env('WHATSAPP_AI_TRANSPORT', 'cloudflare_queue'),
+        'worker_url' => env('CLOUDFLARE_WORKER_URL'),
+        'shared_secret' => env('CLOUDFLARE_WORKER_SHARED_SECRET'),
+        'dispatch_timeout' => env('CLOUDFLARE_DISPATCH_TIMEOUT', 2),
+        'fallback_model' => env('CLOUDFLARE_AI_FALLBACK_MODEL', ''),
+        'max_model_calls' => env('AI_MAX_MODEL_CALLS', 3),
         'enabled' => env('AI_ENABLED', false),
         'provider' => env('AI_PROVIDER', 'cloudflare'),
-        'model' => env('CLOUDFLARE_AI_MODEL', '@cf/ibm-granite/granite-4.0-h-micro'),
-        'account_id' => env('CLOUDFLARE_ACCOUNT_ID'),
-        'api_key' => env('CLOUDFLARE_API_TOKEN'),
-        'timeout' => env('AI_TIMEOUT', 4),
-        'max_output_tokens' => env('AI_MAX_OUTPUT_TOKENS', 256),
-        'per_user_per_minute' => env('AI_PER_USER_PER_MINUTE', 2),
-        'concurrency' => env('AI_CONCURRENCY', 2),
+        'model' => env('CLOUDFLARE_AI_MODEL', '@cf/openai/gpt-oss-120b'),
         'daily_neurons' => env('CLOUDFLARE_AI_DAILY_NEURONS', 10000),
         'reserve_neurons' => env('CLOUDFLARE_AI_RESERVE_NEURONS', 100),
     ],

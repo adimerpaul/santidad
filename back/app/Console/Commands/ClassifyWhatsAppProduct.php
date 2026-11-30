@@ -23,8 +23,12 @@ class ClassifyWhatsAppProduct extends Command
             $this->error('Verifica la clasificación oficial antes de marcarlo como OTC.');
             return self::FAILURE;
         }
-        if ($classification === 'non_regulated' && $policy->isRestricted($product)) {
+        if ($classification === 'non_regulated' && $policy->isRestricted($product, false)) {
             $this->error('Este producto no puede habilitarse para el catálogo de WhatsApp.');
+            return self::FAILURE;
+        }
+        if ($classification === 'otc' && $policy->isRestricted($product, true)) {
+            $this->error('Este producto pertenece a una categoría restringida y no puede habilitarse como OTC.');
             return self::FAILURE;
         }
         $product->whatsapp_classification = $classification;

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -59,7 +58,11 @@ class _ShellViewState extends State<ShellView> {
   }
 
   Future<void> _abrirWhatsAppGeneral() async {
-    final numero = numeroWhatsApp(dotenv.env['WHATSAPP'] ?? '');
+    final catalogo = context.read<CatalogoViewModel>();
+    final apiCentral = catalogo.sucursales.isNotEmpty
+        ? catalogo.sucursales.first.whatsappCentral
+        : null;
+    final numero = whatsappCentralNumero(apiCentral);
     if (numero.isEmpty) return;
     await launchUrl(
       Uri.parse('https://wa.me/$numero'),

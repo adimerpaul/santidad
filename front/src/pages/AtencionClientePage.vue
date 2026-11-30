@@ -1,85 +1,338 @@
 <template>
   <q-page class="support-page">
-    <header class="support-heading">
-      <div class="row items-center no-wrap q-gutter-sm">
-        <q-avatar color="teal-1" text-color="teal-8" icon="forum" size="46px" />
-        <div><h1>Atención al cliente</h1><p>Un WhatsApp para todas las sucursales. Cada consulta, con su equipo.</p></div>
+    <header class="support-topbar">
+      <div class="topbar-left">
+        <div class="brand-mark" aria-hidden="true">
+          <q-icon name="forum" size="18px" />
+        </div>
+        <h1>Atención al cliente</h1>
+        <span class="scope-pill" :class="isAdmin ? 'scope-admin' : 'scope-branch'">
+          <q-icon :name="isAdmin ? 'shield' : 'storefront'" size="13px" />
+          {{ demo ? `Demo · ${branchName}` : (isAdmin ? 'Admin · Todas las sucursales' : branchName) }}
+        </span>
+        <span
+          class="live-pill"
+          :class="demo ? 'live-demo' : (liveConnected ? 'live-on' : 'live-idle')"
+          role="status"
+        >
+          <span class="live-dot" />
+          <span>{{ demo ? 'Modo demostración' : (liveConnected ? 'En vivo' : 'Manual') }}</span>
+          <q-tooltip>{{ demo ? 'Las respuestas solo se simulan y se borran al salir.' : (liveConnected ? 'La bandeja se actualiza al llegar mensajes.' : liveFallback) }}</q-tooltip>
+        </span>
       </div>
-      <div v-if="!demo" class="row q-gutter-sm">
-        <q-btn v-if="isAdmin" flat no-caps color="teal-8" icon="smart_toy" label="Control de IA" @click="aiPanelOpen = true" />
-        <q-btn outline no-caps color="teal-8" icon="visibility" label="Probar demostración" @click="startDemo" />
-        <q-btn unelevated no-caps color="teal-8" icon="add" label="Nuevo caso" :disable="!store.user?.id" @click="openCreate" />
+
+      <div class="topbar-actions">
+        <template v-if="isAdmin && !demo">
+          <q-btn flat dense no-caps class="admin-btn btn-catalog" icon="medication" label="Catálogo del Bot" @click="botCatalogOpen = true" />
+          <q-btn flat dense no-caps class="admin-btn btn-ai" icon="smart_toy" label="Control de IA" @click="aiPanelOpen = true" />
+          <q-btn flat dense no-caps class="admin-btn btn-demo" icon="visibility" label="Probar demostración" @click="startDemo" />
+          <q-btn unelevated dense no-caps color="teal-8" class="admin-btn btn-new" icon="add" label="Nuevo caso" :disable="!store.user?.id" @click="openCreate" />
+        </template>
+        <q-btn v-else-if="demo" outline dense no-caps color="amber-10" class="admin-btn" icon="close" label="Salir de demostración" @click="leaveDemo" />
       </div>
-      <q-btn v-else outline no-caps color="teal-8" icon="close" label="Salir de demostración" @click="leaveDemo" />
     </header>
 
-    <div class="connection-notice" role="status">
-      <q-icon :name="demo ? 'science' : 'chat'" size="22px" />
-      <div><strong>{{ demo ? 'Demostración · datos ficticios' : 'WhatsApp de prueba · mensajes entrantes' }}</strong>
-        <span>{{ demo ? 'Las respuestas y cambios solo se simulan en esta pantalla. Se borran al salir.' : (liveConnected ? 'La bandeja se actualiza al llegar mensajes.' : liveFallback) }}</span>
-      </div>
-      <q-badge outline color="teal-8" class="scope-badge">{{ isAdmin ? 'Vista de administrador' : branchName }}</q-badge>
-    </div>
-    <q-banner v-if="error && !demo" class="bg-red-1 text-red-9 q-mb-md" rounded role="alert">{{ error }}</q-banner>
+    <q-banner v-if="error && !demo" dense class="error-banner" rounded role="alert">
+      <template #avatar><q-icon name="error_outline" color="red-8" size="18px" /></template>
+      {{ error }}
+      <template #action><q-btn flat dense round size="sm" icon="close" color="red-8" @click="error = ''" /></template>
+    </q-banner>
 
     <div class="support-workspace" :class="{ 'has-selection': !!selected }">
       <aside class="inbox-panel" aria-label="Bandeja de conversaciones">
         <div class="inbox-top">
-          <div class="row items-center justify-between q-mb-md"><h2>Conversaciones</h2><q-badge color="grey-2" text-color="grey-8">{{ conversations.length }}</q-badge></div>
-          <q-input v-model="search" :debounce="demo ? 0 : 300" maxlength="160" outlined dense clearable placeholder="Buscar cliente o pedido" aria-label="Buscar cliente o pedido"><template #prepend><q-icon name="search" /></template></q-input>
-          <div class="inbox-scope"><q-icon name="storefront" /> {{ demo ? `Ejemplos · ${branchName}` : (isAdmin ? 'Todas las sucursales' : branchName) }}</div>
-          <q-select v-if="!demo && isAdmin" v-model="branchFilter" :options="branchFilters" emit-value map-options outlined dense label="Filtrar por sucursal" class="q-mb-sm" />
-          <q-btn v-if="!demo" flat dense no-caps icon="refresh" label="Actualizar" :loading="loading" @click="refresh" />
-          <q-tabs v-model="filter" dense no-caps align="left" active-color="teal-8" indicator-color="teal" class="inbox-tabs">
-            <q-tab name="all" label="Todos" /><q-tab name="pending" label="Pendientes" /><q-tab name="open" label="En atención" /><q-tab name="resolved" label="Resueltos" />
-          </q-tabs>
+          <div class="search-row">
+            <q-input
+              v-model="search"
+              :debounce="demo ? 0 : 300"
+              maxlength="160"
+              outlined
+              dense
+              clearable
+              class="search-input"
+              placeholder="Buscar cliente o pedido…"
+              aria-label="Buscar cliente o pedido"
+            >
+              <template #prepend><q-icon name="search" size="18px" /></template>
+            </q-input>
+            <q-btn
+              v-if="!demo"
+              flat
+              dense
+              round
+              icon="refresh"
+              color="blue-grey-7"
+              :loading="loading"
+              aria-label="Actualizar conversaciones"
+              @click="refresh"
+            >
+              <q-tooltip>Actualizar bandeja</q-tooltip>
+            </q-btn>
+          </div>
+
+          <q-select
+            v-if="!demo && isAdmin"
+            v-model="branchFilter"
+            :options="branchFilters"
+            emit-value
+            map-options
+            outlined
+            dense
+            options-dense
+            class="branch-select"
+            aria-label="Filtrar por sucursal"
+          >
+            <template #prepend><q-icon name="storefront" size="16px" color="teal-8" /></template>
+          </q-select>
+
+          <div class="status-filter-bar" role="tablist" aria-label="Filtrar por estado">
+            <button
+              v-for="tab in statusTabs"
+              :key="tab.value"
+              type="button"
+              role="tab"
+              class="status-filter-pill"
+              :class="[`pill-${tab.value}`, { active: filter === tab.value }]"
+              :aria-selected="filter === tab.value"
+              @click="filter = tab.value"
+            >
+              <span v-if="tab.dot" class="status-dot" :class="`dot-${tab.value}`" />
+              <span>{{ tab.label }}</span>
+              <span v-if="filter === tab.value && conversations.length" class="pill-count">{{ filtered.length }}</span>
+            </button>
+          </div>
         </div>
+
+        <q-linear-progress v-if="!demo && loading" indeterminate color="teal-7" class="inbox-progress" />
+
         <div class="conversation-list">
-          <button v-for="chat in filtered" :key="chat.id" type="button" class="conversation-item" :class="{ active: selectedId === chat.id }" :aria-pressed="selectedId === chat.id" @click="selectChat(chat)">
-            <q-avatar size="40px" color="teal-1" text-color="teal-9">{{ chat.initials }}</q-avatar>
+          <button
+            v-for="chat in filtered"
+            :key="chat.id"
+            type="button"
+            class="conversation-item"
+            :class="[`item-${chat.status}`, { active: selectedId === chat.id, unassigned: !demo && !chat.branch_id }]"
+            :aria-pressed="selectedId === chat.id"
+            @click="selectChat(chat)"
+          >
+            <q-avatar size="38px" class="chat-list-avatar" :class="`avatar-${chat.status}`">
+              {{ chat.initials || '?' }}
+            </q-avatar>
             <div class="conversation-copy">
-              <div class="row no-wrap justify-between items-center"><strong>{{ chat.name }}</strong><small>{{ time(lastMessage(chat)?.at || chat.at) }}</small></div>
-              <p>{{ lastMessage(chat)?.text || chat.order?.number || 'Sin mensajes' }}</p>
-              <div class="row items-center q-gutter-xs"><span class="source-label">{{ sources[chat.source].label }}</span><span class="state-label">{{ states[chat.status] }}</span><q-badge v-if="chat.unread" rounded color="teal">{{ chat.unread }}</q-badge></div>
+              <div class="row no-wrap justify-between items-center">
+                <strong class="chat-name">{{ chat.name }}</strong>
+                <small class="chat-time">{{ time(lastMessage(chat)?.at || chat.at) }}</small>
+              </div>
+              <p class="chat-preview">{{ lastMessage(chat)?.text || chat.order?.number || 'Sin mensajes' }}</p>
+              <div class="tag-row">
+                <span class="tag-chip" :class="`tag-status-${chat.status}`">
+                  <span class="tag-dot" />{{ states[chat.status] }}
+                </span>
+                <span v-if="chat.order" class="tag-chip tag-order">
+                  <q-icon name="receipt_long" size="12px" />{{ chat.order.number }}
+                </span>
+                <span v-else class="tag-chip" :class="`tag-source-${chat.source}`">
+                  {{ sources[chat.source]?.short || sources[chat.source]?.label }}
+                </span>
+                <span v-if="isAdmin && !demo && !chat.branch_id" class="tag-chip tag-unassigned">
+                  Por designar
+                </span>
+                <span v-else-if="isAdmin && chat.branch && chat.branch !== 'Sin asignar'" class="tag-chip tag-branch">
+                  {{ shortBranch(chat.branch) }}
+                </span>
+                <span v-if="chat.mode === 'bot'" class="tag-chip tag-bot">IA</span>
+                <q-badge v-if="chat.unread" rounded color="teal-8" class="q-ml-auto">{{ chat.unread }}</q-badge>
+              </div>
             </div>
           </button>
-          <q-linear-progress v-if="!demo && loading" indeterminate color="teal" />
-          <div v-if="!filtered.length && !loading" class="inbox-empty"><q-icon name="inbox" size="34px" /><strong>{{ search || filter !== 'all' || branchFilter !== null ? 'Sin coincidencias' : 'Todavía no hay casos' }}</strong><span>{{ search || filter !== 'all' || branchFilter !== null ? 'Prueba otra búsqueda o filtro.' : 'Abre un caso desde un pedido para iniciar la atención.' }}</span></div>
+
+          <div v-if="!filtered.length && !loading" class="inbox-empty">
+            <q-icon name="mark_chat_read" size="32px" />
+            <strong>{{ search || filter !== 'all' || branchFilter !== null ? 'Sin coincidencias' : 'Todavía no hay casos' }}</strong>
+            <span>{{ search || filter !== 'all' || branchFilter !== null ? 'Prueba con otro filtro o término de búsqueda.' : 'Los pedidos enviados por WhatsApp y consultas asignadas aparecerán aquí.' }}</span>
+          </div>
         </div>
-        <div class="inbox-footer"><q-icon name="lock_outline" /> Atención organizada por sucursal</div>
-        <q-pagination v-if="!demo && lastPage > 1" v-model="page" :max="lastPage" :max-pages="5" direction-links size="sm" color="teal-8" class="q-pa-sm self-center" />
+
+        <q-pagination
+          v-if="!demo && lastPage > 1"
+          v-model="page"
+          :max="lastPage"
+          :max-pages="5"
+          direction-links
+          dense
+          size="sm"
+          color="teal-8"
+          class="inbox-pagination"
+        />
       </aside>
 
       <section v-if="selected" class="chat-panel" aria-label="Conversación seleccionada">
         <header class="chat-header">
           <q-btn flat round dense icon="arrow_back" class="mobile-back" aria-label="Volver a conversaciones" @click="clearSelection" />
-          <q-avatar color="teal-1" text-color="teal-9" size="40px">{{ selected.initials }}</q-avatar>
-          <div class="chat-person"><strong>{{ selected.name }}</strong><span>{{ selected.branch }} · {{ sources[selected.source].label }}</span></div>
+          <q-avatar size="36px" class="chat-list-avatar" :class="`avatar-${selected.status}`">{{ selected.initials }}</q-avatar>
+
+          <div class="chat-person">
+            <div class="person-top">
+              <strong>{{ selected.name }}</strong>
+              <span class="tag-chip" :class="`tag-status-${selected.status}`">
+                <span class="tag-dot" />{{ states[selected.status] }}
+              </span>
+              <span class="tag-chip" :class="`tag-source-${selected.source}`">
+                <q-icon :name="sources[selected.source].icon" size="12px" />{{ sources[selected.source].label }}
+              </span>
+              <span class="tag-chip" :class="!demo && !selected.branch_id ? 'tag-unassigned' : 'tag-branch'">
+                <q-icon :name="!demo && !selected.branch_id ? 'alt_route' : 'storefront'" size="12px" />
+                {{ !demo && !selected.branch_id ? 'Sin sucursal designada' : selected.branch }}
+              </span>
+            </div>
+          </div>
+
           <div class="chat-actions">
-            <q-btn flat round icon="info_outline" aria-label="Ver detalles del pedido" @click="detailsOpen = true"><q-tooltip>Detalles de atención</q-tooltip></q-btn>
-            <q-btn v-if="selected.status !== 'resolved'" outline no-caps color="teal-8" icon="task_alt" label="Resolver" :disable="busy" @click="resolveChat" />
-            <q-btn v-else outline no-caps color="teal-8" icon="refresh" label="Reabrir" :disable="busy" @click="reopenChat" />
-            <q-btn v-if="isAdmin && !demo" flat no-caps icon="delete_outline" color="negative" aria-label="Eliminar chat" :disable="busy" @click="confirmDeleteChat">
-              <span class="delete-label">Eliminar chat</span><q-tooltip>Eliminar chat</q-tooltip>
+            <q-btn
+              v-if="selected.status !== 'resolved' && (demo || selected.mode === 'bot' || selected.branch_id)"
+              unelevated
+              no-caps
+              dense
+              class="action-btn"
+              :disable="busy"
+              :color="selected.mode === 'bot' ? 'teal-8' : 'blue-grey-1'"
+              :text-color="selected.mode === 'bot' ? 'white' : 'blue-grey-9'"
+              :icon="selected.mode === 'bot' ? 'person' : 'smart_toy'"
+              :label="selected.mode === 'bot' ? 'Atender yo' : (demo || selected.bot_enabled ? 'Activar bot' : 'Elegir modo bot')"
+              @click="toggleMode"
+            />
+            <q-btn
+              v-if="selected.status !== 'resolved'"
+              outline
+              no-caps
+              dense
+              color="emerald"
+              class="action-btn btn-resolve"
+              icon="task_alt"
+              label="Resolver"
+              :disable="busy"
+              @click="resolveChat"
+            />
+            <q-btn
+              v-else
+              outline
+              no-caps
+              dense
+              color="teal-8"
+              class="action-btn"
+              icon="refresh"
+              label="Reabrir"
+              :disable="busy"
+              @click="reopenChat"
+            />
+            <q-btn flat round dense icon="info_outline" color="blue-grey-7" aria-label="Ver detalles del pedido" @click="detailsOpen = true">
+              <q-tooltip>Detalles y asignación</q-tooltip>
+            </q-btn>
+            <q-btn
+              v-if="isAdmin && !demo"
+              flat
+              round
+              dense
+              icon="delete_outline"
+              color="negative"
+              aria-label="Eliminar chat"
+              :disable="busy"
+              @click="confirmDeleteChat"
+            >
+              <q-tooltip>Eliminar chat</q-tooltip>
             </q-btn>
           </div>
         </header>
 
-        <div class="mode-bar">
-          <q-icon :name="selected.mode === 'bot' ? 'smart_toy' : 'support_agent'" size="21px" />
-          <div><strong>{{ modeTitle }}</strong><span>{{ modeHint }}</span></div>
-          <q-badge v-if="assistantIndicator" outline :color="selected.bot_indicator === 'interpretation_error' ? 'deep-orange-9' : 'teal-9'">{{ assistantIndicator }}</q-badge>
-          <q-btn v-if="selected.status !== 'resolved' && (demo || selected.mode === 'bot' || selected.branch_id)" unelevated no-caps dense :disable="busy" :color="selected.mode === 'bot' ? 'teal-8' : 'grey-3'" :text-color="selected.mode === 'bot' ? 'white' : 'grey-9'" :label="selected.mode === 'bot' ? 'Atender yo' : (demo || selected.bot_enabled ? 'Activar bot' : 'Elegir modo bot')" @click="toggleMode" />
+        <div class="mode-bar" :class="modeBarClass">
+          <q-icon :name="modeBarIcon" size="17px" />
+          <div class="mode-copy">
+            <strong>{{ modeTitle }}</strong>
+            <span v-if="modeHint" class="mode-sep">·</span>
+            <span class="mode-hint">{{ modeHint }}</span>
+          </div>
+
+          <q-badge
+            v-if="assistantIndicator"
+            outline
+            class="indicator-badge"
+            :color="selected.bot_indicator === 'interpretation_error' ? 'deep-orange-9' : (selected.mode === 'bot' ? 'deep-purple-8' : 'blue-9')"
+          >
+            {{ assistantIndicator }}
+          </q-badge>
+
+          <form
+            v-if="!demo && isAdmin && !selected.branch_id && branches.length"
+            class="quick-assign"
+            @submit.prevent="assignBranch"
+          >
+            <q-select
+              v-model="assignedBranch"
+              :options="branches"
+              option-label="nombre"
+              option-value="id"
+              emit-value
+              map-options
+              outlined
+              dense
+              options-dense
+              bg-color="white"
+              class="quick-assign-select"
+              label="Designar sucursal"
+            />
+            <q-btn
+              type="submit"
+              unelevated
+              dense
+              no-caps
+              color="deep-orange-8"
+              label="Designar"
+              :disable="busy || !assignedBranch"
+            />
+          </form>
         </div>
 
-        <button v-if="selected.order" type="button" class="order-strip" @click="detailsOpen = true"><q-icon :name="sources[selected.source].icon" size="18px" /><strong>{{ selected.order.number }}</strong><span>{{ selected.branch }}</span><q-icon name="chevron_right" /></button>
+        <div
+          v-if="selected.order"
+          class="order-strip"
+          role="button"
+          tabindex="0"
+          @click="detailsOpen = true"
+          @keydown.enter.prevent="detailsOpen = true"
+        >
+          <span class="order-pill">
+            <q-icon name="receipt_long" size="15px" />
+            <strong>{{ selected.order.number }}</strong>
+          </span>
+          <span v-if="selected.order.total" class="order-total">Total: Bs {{ selected.order.total }}</span>
+          <span class="order-branch">{{ selected.branch }}</span>
+          <q-btn
+            flat
+            dense
+            no-caps
+            size="sm"
+            icon="content_copy"
+            color="teal-9"
+            label="Copiar código"
+            aria-label="Copiar código de pedido"
+            @click.stop="copyOrderNumber(selected.order.number)"
+          >
+            <q-tooltip>Copiar código para importar en Ventas</q-tooltip>
+          </q-btn>
+          <q-icon name="chevron_right" size="18px" />
+        </div>
 
         <div ref="messageList" class="message-list" role="log" aria-live="polite" aria-label="Historial de mensajes">
           <div v-if="demo" class="demo-divider">CONVERSACIÓN DE EJEMPLO</div>
-          <div v-if="selected.before" class="text-center"><q-btn flat no-caps label="Ver mensajes anteriores" :disable="busy" @click="loadOlder" /></div>
+          <div v-if="selected.before" class="text-center q-mb-sm">
+            <q-btn flat dense no-caps size="sm" color="teal-8" icon="history" label="Ver mensajes anteriores" :disable="busy" @click="loadOlder" />
+          </div>
           <div v-if="!selected.messages.length" class="inbox-empty">Todavía no hay mensajes en este caso.</div>
+
           <template v-for="message in selected.messages" :key="message.id">
-            <div v-if="message.author === 'system'" class="system-message">{{ message.text }} · {{ time(message.at) }}</div>
+            <div v-if="message.author === 'system'" class="system-message">
+              <span>{{ message.text }} · {{ time(message.at) }}</span>
+            </div>
             <div v-else class="message-row" :class="{ outgoing: message.author !== 'customer' }">
               <q-avatar v-if="message.author !== 'note'" class="message-avatar" :class="avatarClasses[message.author]" aria-hidden="true">
                 <img v-if="message.author === 'whatsapp_app'" :src="businessAvatar" alt="" draggable="false" />
@@ -88,7 +341,10 @@
                 <q-icon v-else :name="avatarIcons[message.author] || 'person_outline'" />
               </q-avatar>
               <div class="message-bubble" :class="{ 'bot-bubble': message.author === 'bot', 'note-bubble': message.author === 'note' }">
-                <strong>{{ authors[message.author] }}</strong>
+                <div class="bubble-meta">
+                  <strong class="author-badge" :class="`author-${message.author}`">{{ authors[message.author] }}</strong>
+                  <small>{{ time(message.at) }}{{ messageStatus(message) }}</small>
+                </div>
                 <p v-if="message.author === 'bot'">
                   <template v-for="(part, index) in botTextParts(message.text)" :key="index">
                     <strong v-if="index % 2">{{ part.slice(1, -1) }}</strong>
@@ -96,48 +352,151 @@
                   </template>
                 </p>
                 <p v-else>{{ message.text }}</p>
-                <small>{{ time(message.at) }}{{ messageStatus(message) }}</small>
               </div>
             </div>
           </template>
         </div>
 
-        <div class="composer">
-          <div class="row items-center justify-between q-mb-sm">
-            <q-btn-toggle v-model="composeKind" no-caps unelevated dense toggle-color="teal-1" toggle-text-color="teal-9" text-color="grey-7" :options="[{label: 'Respuesta', value: 'reply'}, {label: 'Nota interna', value: 'note'}]" />
-            <q-btn flat dense no-caps color="teal-8" icon="bolt" label="Respuestas rápidas" :disable="!canCompose || composeKind === 'note'">
-              <q-menu><q-list style="max-width: 340px"><q-item v-for="reply in quickReplies" :key="reply.title" v-close-popup clickable @click="insertReply(reply.text)"><q-item-section><q-item-label>{{ reply.title }}</q-item-label><q-item-label caption lines="2">{{ reply.text }}</q-item-label></q-item-section></q-item></q-list></q-menu>
+        <div class="composer" :class="{ 'composer-note': composeKind === 'note' }">
+          <div class="composer-bar">
+            <div class="composer-modes">
+              <q-btn-toggle
+                v-model="composeKind"
+                no-caps
+                unelevated
+                dense
+                size="sm"
+                toggle-color="teal-8"
+                toggle-text-color="white"
+                color="grey-2"
+                text-color="blue-grey-8"
+                :options="[{ label: 'Respuesta', value: 'reply' }, { label: 'Nota interna', value: 'note' }]"
+              />
+              <span class="composer-channel">
+                {{ composeKind === 'note' ? 'Privada para el equipo y Admin' : (demo ? 'Modo simulación' : (sendsWhatsApp ? 'Se enviará al WhatsApp del cliente' : 'Registro interno')) }}
+              </span>
+            </div>
+            <q-btn
+              flat
+              dense
+              no-caps
+              size="sm"
+              color="teal-8"
+              icon="bolt"
+              label="Respuestas rápidas"
+              :disable="!canCompose || composeKind === 'note'"
+            >
+              <q-menu>
+                <q-list dense style="max-width: 340px">
+                  <q-item v-for="reply in quickReplies" :key="reply.title" v-close-popup clickable @click="insertReply(reply.text)">
+                    <q-item-section>
+                      <q-item-label class="text-weight-medium">{{ reply.title }}</q-item-label>
+                      <q-item-label caption lines="2">{{ reply.text }}</q-item-label>
+                    </q-item-section>
+                  </q-item>
+                </q-list>
+              </q-menu>
             </q-btn>
           </div>
-          <q-input v-model="draft" outlined autogrow :maxlength="2000" :disable="!canCompose" :placeholder="placeholder" :aria-label="composeKind === 'note' ? 'Escribir nota interna' : 'Escribir respuesta'" @keydown.ctrl.enter.prevent="submit" @keydown.meta.enter.prevent="submit" />
-          <div class="composer-bottom">
-            <span>{{ composeKind === 'note' ? 'Visible para el equipo asignado y el administrador.' : (demo ? 'Ctrl + Enter para simular.' : (sendsWhatsApp ? 'Desde el número de WhatsApp de prueba.' : 'Se guarda en Santidad.')) }}</span>
-            <q-btn unelevated no-caps color="teal-8" :icon="composeKind === 'note' ? 'note_add' : (sendsWhatsApp || demo ? 'send' : 'save')"
-                   :label="composeKind === 'note' ? 'Añadir nota' : (sendsWhatsApp ? 'Enviar por WhatsApp' : (demo ? 'Simular respuesta' : 'Guardar respuesta'))"
-                   :disable="!canCompose || !draft.trim()" @click="submit" />
+
+          <div class="composer-input-row">
+            <q-input
+              v-model="draft"
+              outlined
+              dense
+              autogrow
+              class="composer-field"
+              :maxlength="2000"
+              :disable="!canCompose"
+              :placeholder="placeholder"
+              :aria-label="composeKind === 'note' ? 'Escribir nota interna' : 'Escribir respuesta'"
+              @keydown.ctrl.enter.prevent="submit"
+              @keydown.meta.enter.prevent="submit"
+            />
+            <q-btn
+              unelevated
+              no-caps
+              :color="composeKind === 'note' ? 'amber-9' : 'teal-8'"
+              class="send-btn"
+              :icon="composeKind === 'note' ? 'sticky_note_2' : (sendsWhatsApp || demo ? 'send' : 'save')"
+              :label="composeKind === 'note' ? 'Añadir nota' : (sendsWhatsApp ? 'Enviar por WhatsApp' : (demo ? 'Simular respuesta' : 'Guardar respuesta'))"
+              :disable="!canCompose || !draft.trim()"
+              @click="submit"
+            />
           </div>
         </div>
       </section>
 
       <section v-else class="welcome-panel">
-        <div class="welcome-icon"><q-icon name="forum" size="44px" /></div>
+        <div class="welcome-icon"><q-icon name="forum" size="36px" /></div>
         <h2>{{ demo ? 'Elige una conversación' : 'Bandeja de atención' }}</h2>
-        <p>{{ demo ? 'Elige un caso de ejemplo para probar las respuestas y notas.' : 'Selecciona una conversación para ver el historial o abre un caso nuevo.' }}</p>
+        <p>{{ demo ? 'Selecciona un caso de prueba en la columna izquierda para simular respuestas y notas.' : 'Selecciona una conversación a la izquierda para revisar los mensajes y responder al cliente.' }}</p>
+        <div class="legend-pills">
+          <span class="tag-chip tag-status-pending"><span class="tag-dot" />Pendiente</span>
+          <span class="tag-chip tag-status-open"><span class="tag-dot" />En atención</span>
+          <span class="tag-chip tag-status-resolved"><span class="tag-dot" />Resuelto</span>
+          <span v-if="isAdmin" class="tag-chip tag-unassigned">Por designar</span>
+        </div>
       </section>
     </div>
 
-    <SupportAiPanel v-if="!demo && api && isAdmin" v-model="aiPanelOpen" :api="api" />
+    <SupportAiPanel v-if="!demo && api && isAdmin" v-model="aiPanelOpen" :api="api" @open-catalog="aiPanelOpen = false; botCatalogOpen = true" />
+    <SupportBotCatalogDialog v-if="!demo && api && isAdmin" v-model="botCatalogOpen" :api="api" />
+
     <q-dialog v-model="detailsOpen" position="right">
       <q-card v-if="selected" class="support-details">
-        <q-card-section class="row items-center justify-between"><h2>Detalles de atención</h2><q-btn flat round dense icon="close" v-close-popup aria-label="Cerrar detalles" /></q-card-section>
-        <q-separator /><q-card-section>
-          <q-badge v-if="demo" color="amber-2" text-color="brown-9">Ejemplo · no es un pedido real</q-badge>
-          <dl><dt>Cliente</dt><dd>{{ selected.name }}</dd><dt>Sucursal asignada</dt><dd>{{ selected.branch }}</dd><dt>Origen</dt><dd>{{ sources[selected.source].label }}</dd><dt>Estado</dt><dd>{{ states[selected.status] }}</dd><dt>Atención</dt><dd>{{ modeTitle }}</dd></dl>
-          <div v-if="selected.order" class="detail-order"><h3>{{ selected.order.number }}</h3><p v-for="(item, index) in selected.order.items" :key="item.id ?? index">{{ item.text ?? item }}</p><strong>Total Bs {{ selected.order.total }}</strong></div>
-          <p v-else>Consulta sin pedido asociado.</p>
+        <q-card-section class="row items-center justify-between q-py-sm">
+          <h2>Detalles de atención</h2>
+          <q-btn flat round dense icon="close" v-close-popup aria-label="Cerrar detalles" />
+        </q-card-section>
+        <q-separator />
+        <q-card-section>
+          <q-badge v-if="demo" color="amber-2" text-color="brown-9" class="q-mb-sm">Ejemplo · no es un pedido real</q-badge>
+          <dl>
+            <dt>Cliente</dt><dd>{{ selected.name }}</dd>
+            <dt>Estado</dt>
+            <dd><span class="tag-chip" :class="`tag-status-${selected.status}`"><span class="tag-dot" />{{ states[selected.status] }}</span></dd>
+            <dt>Sucursal asignada</dt>
+            <dd>
+              <span class="tag-chip" :class="!demo && !selected.branch_id ? 'tag-unassigned' : 'tag-branch'">
+                {{ selected.branch }}
+              </span>
+            </dd>
+            <dt>Origen</dt><dd>{{ sources[selected.source].label }}</dd>
+            <dt>Modo</dt><dd>{{ modeTitle }}</dd>
+          </dl>
+
+          <div v-if="selected.order" class="detail-order">
+            <div class="row items-center justify-between no-wrap q-gutter-xs">
+              <h3 class="q-my-none">{{ selected.order.number }}</h3>
+              <q-btn flat dense no-caps size="sm" color="teal-8" icon="content_copy" label="Copiar código" @click="copyOrderNumber(selected.order.number)" />
+            </div>
+            <p v-for="(item, index) in selected.order.items" :key="item.id ?? index">{{ item.text ?? item }}</p>
+            <strong>Total Bs {{ selected.order.total }}</strong>
+          </div>
+          <p v-else class="text-caption text-blue-grey-6">Consulta sin pedido asociado.</p>
+
           <form v-if="!demo && isAdmin" class="q-mt-md" @submit.prevent="assignBranch">
-            <q-select v-model="assignedBranch" :options="branches" option-label="nombre" option-value="id" emit-value map-options outlined dense label="Sucursal de atención" />
-            <q-btn class="q-mt-sm" type="submit" unelevated no-caps color="teal-8" label="Guardar asignación" :disable="busy || !assignedBranch || assignedBranch === selected.branch_id" />
+            <q-select
+              v-model="assignedBranch"
+              :options="branches"
+              option-label="nombre"
+              option-value="id"
+              emit-value
+              map-options
+              outlined
+              dense
+              label="Sucursal de atención"
+            />
+            <q-btn
+              class="q-mt-sm full-width"
+              type="submit"
+              unelevated
+              no-caps
+              color="teal-8"
+              label="Guardar asignación"
+              :disable="busy || !assignedBranch || assignedBranch === selected.branch_id"
+            />
             <p v-if="error" class="text-negative q-mt-sm" role="alert">{{ error }}</p>
           </form>
         </q-card-section>
@@ -147,18 +506,33 @@
     <q-dialog v-model="createOpen" :persistent="busy">
       <q-card class="support-details">
         <q-form @submit="createCase">
-          <q-card-section class="row items-center justify-between"><h2>Nuevo caso</h2><q-btn flat round dense icon="close" :disable="busy" v-close-popup aria-label="Cerrar nuevo caso" /></q-card-section>
+          <q-card-section class="row items-center justify-between q-py-sm">
+            <h2>Nuevo caso</h2>
+            <q-btn flat round dense icon="close" :disable="busy" v-close-popup aria-label="Cerrar nuevo caso" />
+          </q-card-section>
+          <q-separator />
           <q-card-section class="q-gutter-md">
-            <q-btn-toggle v-if="isAdmin" v-model="createKind" no-caps unelevated toggle-color="teal-8" :options="[{label: 'Pedido online', value: 'order'}, {label: 'Consulta directa', value: 'direct'}]" />
-            <q-input v-if="createKind === 'order'" v-model.trim="orderNumber" outlined maxlength="120" label="Número de pedido web o app" :rules="[required]" />
+            <q-btn-toggle
+              v-if="isAdmin"
+              v-model="createKind"
+              no-caps
+              unelevated
+              spread
+              toggle-color="teal-8"
+              :options="[{ label: 'Pedido online', value: 'order' }, { label: 'Consulta directa', value: 'direct' }]"
+            />
+            <q-input v-if="createKind === 'order'" v-model.trim="orderNumber" outlined dense maxlength="120" label="Número de pedido web o app" :rules="[required]" />
             <template v-else>
-              <q-input v-model.trim="customerName" outlined maxlength="160" label="Nombre del cliente" :rules="[required]" />
-              <q-input v-model.trim="initialMessage" outlined autogrow maxlength="2000" label="Consulta del cliente (opcional)" />
-              <p class="detail-hint">El caso quedará pendiente de asignación.</p>
+              <q-input v-model.trim="customerName" outlined dense maxlength="160" label="Nombre del cliente" :rules="[required]" />
+              <q-input v-model.trim="initialMessage" outlined dense autogrow maxlength="2000" label="Consulta del cliente (opcional)" />
+              <p class="detail-hint">El caso quedará pendiente de designación a una sucursal.</p>
             </template>
             <div v-if="error" class="text-negative" role="alert">{{ error }}</div>
           </q-card-section>
-          <q-card-actions align="right"><q-btn type="submit" unelevated no-caps color="teal-8" label="Abrir caso" :loading="busy" /></q-card-actions>
+          <q-card-actions align="right">
+            <q-btn flat no-caps label="Cancelar" v-close-popup :disable="busy" />
+            <q-btn type="submit" unelevated no-caps color="teal-8" label="Abrir caso" :loading="busy" />
+          </q-card-actions>
         </q-form>
       </q-card>
     </q-dialog>
@@ -167,11 +541,12 @@
 
 <script setup>
 import { computed, getCurrentInstance, inject, nextTick, ref, watch } from 'vue'
-import { useQuasar } from 'quasar'
+import { copyToClipboard, useQuasar } from 'quasar'
 import { onBeforeRouteLeave } from 'vue-router'
 import { useCounterStore } from 'stores/example-store'
 import { createDemoConversations, quickReplies } from 'src/features/customer-support/demo'
 import SupportAiPanel from 'src/features/customer-support/SupportAiPanel.vue'
+import SupportBotCatalogDialog from 'src/features/customer-support/SupportBotCatalogDialog.vue'
 
 const store = useCounterStore()
 const $q = useQuasar()
@@ -195,6 +570,7 @@ const busy = ref(false)
 const error = ref('')
 const createOpen = ref(false)
 const aiPanelOpen = ref(false)
+const botCatalogOpen = ref(false)
 const createKind = ref('order')
 const orderNumber = ref('')
 const customerName = ref('')
@@ -207,24 +583,33 @@ const replyAttempts = new Map()
 const composeKind = ref('reply')
 const detailsOpen = ref(false)
 const messageList = ref(null)
+
 const isAdmin = computed(() => String(store.user?.id) === '1')
 const branchName = computed(() => store.user?.agencia?.nombre || 'Sin sucursal asignada')
 const branchFilters = computed(() => [
   { label: 'Todas las sucursales', value: null },
-  { label: 'Sin asignar', value: 0 },
+  { label: 'Sin designar (Solo Admin)', value: 0 },
   ...branches.value.map(branch => ({ label: branch.nombre, value: branch.id }))
 ])
+
+const statusTabs = [
+  { value: 'all', label: 'Todos', dot: false },
+  { value: 'pending', label: 'Pendientes', dot: true },
+  { value: 'open', label: 'En atención', dot: true },
+  { value: 'resolved', label: 'Resueltos', dot: true }
+]
+
 const sources = {
-  web: { label: 'Página web', icon: 'language' },
-  app: { label: 'Aplicación móvil', icon: 'smartphone' },
-  direct: { label: 'Consulta directa', icon: 'chat' },
-  whatsapp: { label: 'WhatsApp', icon: 'chat' }
+  web: { label: 'Página web', short: 'Web', icon: 'language' },
+  app: { label: 'Aplicación móvil', short: 'APK', icon: 'smartphone' },
+  direct: { label: 'Consulta directa', short: 'Directa', icon: 'chat' },
+  whatsapp: { label: 'WhatsApp', short: 'WhatsApp', icon: 'chat' }
 }
 const states = { pending: 'Pendiente', open: 'En atención', resolved: 'Resuelto' }
 const authors = {
   customer: 'Cliente',
-  bot: 'Asistente',
-  agent: 'Respuesta manual',
+  bot: 'Asistente IA',
+  agent: 'Personal',
   whatsapp_app: 'Enviado desde WhatsApp Business',
   note: 'Nota interna'
 }
@@ -234,31 +619,56 @@ const avatarIcons = { agent: 'support_agent', bot: 'smart_toy' }
 const selected = computed(() => demo.value ? conversations.value.find(chat => chat.id === selectedId.value) : detail.value)
 const sendsWhatsApp = computed(() => !demo.value && composeKind.value === 'reply' && selected.value?.source === 'whatsapp')
 const whatsappStates = {
-  sending: 'Pendiente de confirmación',
+  sending: 'Enviando…',
   accepted: 'Aceptado por WhatsApp',
-  failed: 'WhatsApp rechazó el envío',
-  unknown: 'Envío sin confirmar. Verifica antes de repetir.'
+  failed: 'Envío rechazado',
+  unknown: 'Sin confirmar'
 }
+
+function shortBranch (name) {
+  const clean = String(name || '').trim()
+  if (clean.length <= 22) return clean
+  const paren = clean.match(/\(([^)]+)\)/)
+  if (paren && paren[1].length <= 22) return paren[1]
+  return `${clean.slice(0, 20)}…`
+}
+
 function botTextParts (text) {
-  return text.split(/(^\*[^*\n]+\*$)/m)
+  return String(text || '').split(/(\*[^*\n]+\*)/g)
 }
 
 function messageStatus (message) {
   if (message.whatsapp_state && whatsappStates[message.whatsapp_state]) return ' · ' + whatsappStates[message.whatsapp_state]
-  if (message.author === 'agent') return demo.value ? ' · Simulado' : ' · Guardado en Santidad'
+  if (message.author === 'agent') return demo.value ? ' · Simulado' : ' · Guardado'
   return ''
 }
+
 const draftKey = computed(() => `${selectedId.value}:${composeKind.value}`)
 const draft = computed({ get: () => drafts.value[draftKey.value] || '', set: value => { drafts.value[draftKey.value] = value } })
 const canCompose = computed(() => !busy.value && selected.value && selected.value.status !== 'resolved' &&
   (composeKind.value === 'note' || (selected.value.mode === 'manual' && (demo.value || selected.value.branch_id))))
+
+const modeBarClass = computed(() => {
+  if (selected.value?.status === 'resolved') return 'mode-resolved'
+  if (!demo.value && !selected.value?.branch_id) return 'mode-unassigned'
+  if (selected.value?.mode === 'bot') return 'mode-bot'
+  return 'mode-manual'
+})
+
+const modeBarIcon = computed(() => {
+  if (selected.value?.status === 'resolved') return 'task_alt'
+  if (!demo.value && !selected.value?.branch_id) return 'alt_route'
+  return selected.value?.mode === 'bot' ? 'smart_toy' : 'support_agent'
+})
+
 const modeTitle = computed(() => {
   if (selected.value?.status === 'resolved') return 'Atención resuelta'
-  if (selected.value?.mode === 'bot' && selected.value.bot_enabled) return 'Bot de WhatsApp activo'
-  if (!demo.value && !selected.value?.branch_id) return 'Pendiente de asignación'
+  if (selected.value?.mode === 'bot' && selected.value.bot_enabled) return 'Bot / IA activa'
+  if (!demo.value && !selected.value?.branch_id) return 'Pendiente de designación'
   if (selected.value?.mode === 'bot') return demo.value ? 'Modo bot · simulación' : 'Modo bot guardado'
-  return 'Atención manual · bot pausado'
+  return 'Atención del personal'
 })
+
 const assistantIndicator = computed(() => {
   if (demo.value || selected.value?.status === 'resolved' || selected.value?.source !== 'whatsapp') return ''
   const indicators = {
@@ -270,20 +680,23 @@ const assistantIndicator = computed(() => {
   }
   return indicators[selected.value.bot_indicator] || (selected.value.mode === 'bot' && selected.value.bot_enabled ? indicators.automatic : '')
 })
+
 const modeHint = computed(() => {
-  if (selected.value?.status === 'resolved') return 'Reabre el caso para continuar.'
+  if (selected.value?.status === 'resolved') return 'Reabre el caso si necesitas continuar.'
   if (selected.value?.bot_handoff_reason) return selected.value.bot_handoff_reason
-  if (selected.value?.mode === 'bot' && selected.value.bot_enabled) return 'El bot responde a mensajes nuevos. Pulsa «Atender yo» para tomar la conversación.'
-  if (!demo.value && !selected.value?.branch_id) return 'El administrador puede asignar una sucursal desde Detalles.'
-  if (selected.value?.mode === 'bot') return demo.value ? 'Toma la atención para escribir personalmente.' : 'Las respuestas automáticas están pendientes. Puedes pasar a atención manual.'
-  return demo.value ? 'Puedes simular una respuesta.' : 'Puedes guardar respuestas y notas en el caso.'
+  if (selected.value?.mode === 'bot' && selected.value.bot_enabled) return 'Responde automáticamente. Pulsa «Atender yo» para intervenir.'
+  if (!demo.value && !selected.value?.branch_id) return 'Designa una sucursal para derivar esta conversación.'
+  if (selected.value?.mode === 'bot') return demo.value ? 'Pulsa «Atender yo» para responder manualmente.' : 'Pasa a modo manual para responder.'
+  return demo.value ? 'Escribe para simular tu respuesta.' : 'Listo para responder al cliente.'
 })
+
 const placeholder = computed(() => {
-  if (selected.value?.status === 'resolved') return 'Reabre la atención para continuar.'
-  if (composeKind.value === 'note') return 'Escribe una nota para tu equipo…'
-  if (!demo.value && !selected.value?.branch_id) return 'Asigna una sucursal para responder.'
-  return selected.value?.mode === 'bot' ? 'Pulsa «Atender yo» para responder.' : 'Escribe tu respuesta…'
+  if (selected.value?.status === 'resolved') return 'Reabre la atención para escribir…'
+  if (composeKind.value === 'note') return 'Escribe una nota interna para el equipo… (Ctrl + Enter)'
+  if (!demo.value && !selected.value?.branch_id) return 'Primero designa una sucursal arriba para habilitar la respuesta…'
+  return selected.value?.mode === 'bot' ? 'Pulsa «Atender yo» arriba para escribir al cliente…' : 'Escribe tu mensaje para el cliente… (Ctrl + Enter para enviar)'
 })
+
 const normalize = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
 const filtered = computed(() => {
   if (!demo.value) return conversations.value
@@ -295,6 +708,16 @@ const lastMessage = chat => chat.preview || chat.messages?.[chat.messages.length
 const time = at => new Date(at).toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' })
 const required = value => !!value?.trim() || 'Completa este campo.'
 
+async function copyOrderNumber (number) {
+  if (!number) return
+  try {
+    await copyToClipboard(String(number))
+    $q.notify({ type: 'positive', message: `Código ${number} copiado al portapapeles` })
+  } catch {
+    $q.notify({ type: 'warning', message: `No se pudo copiar automáticamente: ${number}` })
+  }
+}
+
 function showError (failure) {
   const status = failure.response?.status
   if (status === 404) error.value = 'El caso o pedido no existe o ya no está disponible para tu sucursal.'
@@ -304,26 +727,28 @@ function showError (failure) {
 }
 
 async function loadCases () {
-  if (!api || demo.value || !store.user?.id) return
-  const request = ++listRequest
+  if (demo.value || !api || !store.user?.id) return
+  const version = scopeVersion
+  const requestId = ++listRequest
   loading.value = true
   try {
-    const { data } = await api.get('support/cases', {
-      params: {
-        page: page.value,
-        search: search.value || undefined,
-        status: filter.value === 'all' ? undefined : filter.value,
-        branch: branchFilter.value ?? undefined
-      }
-    })
-    if (request !== listRequest) return
+    const params = { page: page.value }
+    if (filter.value !== 'all') params.status = filter.value
+    if (search.value?.trim()) params.search = search.value.trim()
+    if (isAdmin.value && branchFilter.value !== null) params.branch = branchFilter.value
+    const { data } = await api.get('support/cases', { params })
+    if (requestId !== listRequest || version !== scopeVersion) return
     conversations.value = data.data
-    lastPage.value = data.last_page
-    if (page.value > data.last_page) page.value = data.last_page
+    lastPage.value = data.last_page || 1
+    if (page.value > lastPage.value) page.value = lastPage.value
+    if (selectedId.value && detail.value) {
+      const summary = data.data.find(item => item.id === selectedId.value)
+      if (summary) detail.value = { ...detail.value, ...summary, order: detail.value.order || summary.order }
+    }
   } catch (failure) {
-    if (request === listRequest) showError(failure)
+    if (requestId === listRequest && version === scopeVersion) showError(failure)
   } finally {
-    if (request === listRequest) loading.value = false
+    if (requestId === listRequest && version === scopeVersion) loading.value = false
   }
 }
 
@@ -332,87 +757,74 @@ async function loadBranches () {
   const version = scopeVersion
   try {
     const { data } = await api.get('support/branches')
-    if (version === scopeVersion) branches.value = data
-  } catch (failure) {
-    if (version === scopeVersion) showError(failure)
+    if (version === scopeVersion && isAdmin.value) branches.value = data
+  } catch {
+    // El filtro por sucursal queda con las opciones básicas si falla esta consulta auxiliar.
   }
 }
 
 function setDetail (data) {
   detail.value = data
   assignedBranch.value = data.branch_id
+  const index = conversations.value.findIndex(item => item.id === data.id)
+  if (index !== -1) conversations.value[index] = { ...conversations.value[index], ...data }
 }
 
-async function loadDetail (id, keepHistory = false) {
-  const request = ++detailRequest
+async function loadDetail (id, silent = false) {
+  if (demo.value || !api) return
+  const version = scopeVersion
+  const requestId = ++detailRequest
+  if (!silent) busy.value = true
   try {
     const { data } = await api.get(`support/cases/${id}`)
-    if (request !== detailRequest || selectedId.value !== id) return
-    const previous = detail.value
-    const oldest = data.messages[0]?.id
-    if (keepHistory && previous?.id === id && previous.messages.some(message => message.id === oldest)) {
-      const older = previous.messages.filter(message => message.id < oldest)
-      if (older.length > 0) {
-        data.messages = [...older, ...data.messages]
-        data.before = previous.before
-      }
-    }
-    if (keepHistory && detailsOpen.value) detail.value = data
-    else setDetail(data)
+    if (requestId === detailRequest && version === scopeVersion) setDetail(data)
   } catch (failure) {
-    if (request !== detailRequest || selectedId.value !== id) return
-    if (keepHistory && failure.response?.status === 404) {
-      removeChatFromInbox(id)
-      return
+    if (requestId !== detailRequest || version !== scopeVersion) return
+    if (failure.response?.status === 404) {
+      clearSelection()
+      loadCases()
     }
-    detail.value = null
-    detailsOpen.value = false
     showError(failure)
+  } finally {
+    if (!silent && requestId === detailRequest && version === scopeVersion) busy.value = false
   }
 }
 
+function refresh () {
+  error.value = ''
+  loadBranches()
+  loadCases()
+  if (selectedId.value) loadDetail(selectedId.value)
+}
+
 function clearSelection () {
+  detailRequest++
   selectedId.value = null
   detail.value = null
   detailsOpen.value = false
 }
 
-function removeChatFromInbox (id) {
-  conversations.value = conversations.value.filter(chat => chat.id !== id)
-  for (const kind of ['reply', 'note']) {
-    const key = `${id}:${kind}`
-    delete drafts.value[key]
-    replyAttempts.delete(key)
-  }
-  if (selectedId.value === id) clearSelection()
-}
-
 function confirmDeleteChat () {
   const chat = selected.value
-  if (!chat || !isAdmin.value || demo.value || busy.value) return
-  const version = scopeVersion
+  if (!chat || demo.value || !isAdmin.value) return
   $q.dialog({
     title: 'Eliminar chat',
-    message: `Se eliminará de Santidad toda la conversación con ${chat.name}, incluidos mensajes y notas. Esta acción es permanente.`,
+    message: `Se eliminará la conversación con ${chat.name} y todos sus mensajes. Esta acción es permanente.`,
     cancel: { label: 'Cancelar', flat: true },
-    ok: { label: 'Eliminar chat', color: 'negative' },
-    focus: 'cancel'
+    ok: { label: 'Eliminar chat', color: 'negative' }
   }).onOk(() => {
-    if (version !== scopeVersion) return
-    runAction(() => api.delete(`support/cases/${chat.id}`), () => removeChatFromInbox(chat.id))
+    const id = chat.id
+    runAction(() => api.delete(`support/cases/${id}`), () => {
+      Object.keys(drafts.value).forEach(key => {
+        if (key.startsWith(`${id}:`)) delete drafts.value[key]
+      })
+      replyAttempts.delete(`${id}:reply`)
+      if (selectedId.value === id) clearSelection()
+    })
   })
 }
 
-function refresh () {
-  if (busy.value) return
-  error.value = ''
-  loadCases()
-  if (selectedId.value !== null) loadDetail(selectedId.value)
-  if (isAdmin.value && !branches.value.length) loadBranches()
-}
-
 async function runAction (request, apply) {
-  if (busy.value) return
   const version = scopeVersion
   detailRequest++
   busy.value = true
@@ -504,17 +916,25 @@ function reset () {
   error.value = ''
   composeKind.value = 'reply'
 }
+
 function startDemo () {
   reset()
   conversations.value = createDemoConversations(branchName.value)
   demo.value = true
 }
+
 function leaveDemo () {
-  $q.dialog({ title: 'Salir de la demostración', message: 'Se borrarán las respuestas, notas y borradores de ejemplo.', cancel: { label: 'Seguir probando', flat: true }, ok: { label: 'Salir', color: 'teal-8' } }).onOk(() => {
+  $q.dialog({
+    title: 'Salir de la demostración',
+    message: 'Se borrarán las respuestas, notas y borradores de ejemplo.',
+    cancel: { label: 'Seguir probando', flat: true },
+    ok: { label: 'Salir', color: 'teal-8' }
+  }).onOk(() => {
     reset()
     refresh()
   })
 }
+
 function selectChat (chat) {
   if (busy.value) return
   error.value = ''
@@ -527,9 +947,11 @@ function selectChat (chat) {
     loadDetail(chat.id)
   }
 }
+
 function append (chat, author, text) {
   chat.messages.push({ id: `${chat.id}-${chat.messages.length}-${Date.now()}`, author, text, at: Date.now() })
 }
+
 function toggleMode () {
   const chat = selected.value
   if (!chat || chat.status === 'resolved') return
@@ -537,8 +959,12 @@ function toggleMode () {
     if (chat.mode === 'bot') changeState('manual', chat.id)
     else {
       const enabled = chat.bot_enabled
-      $q.dialog({ title: enabled ? 'Activar bot de WhatsApp' : 'Elegir modo bot', message: enabled ? 'El bot responderá a los próximos mensajes de este chat.' : 'Se guardará este modo. Las respuestas automáticas están pendientes.', cancel: { label: 'Cancelar', flat: true }, ok: { label: enabled ? 'Activar bot' : 'Guardar modo', color: 'teal-8' } })
-        .onOk(() => changeState('bot', chat.id))
+      $q.dialog({
+        title: enabled ? 'Activar bot de WhatsApp' : 'Elegir modo bot',
+        message: enabled ? 'El bot responderá a los próximos mensajes de este chat.' : 'Se guardará este modo. Las respuestas automáticas están pendientes.',
+        cancel: { label: 'Cancelar', flat: true },
+        ok: { label: enabled ? 'Activar bot' : 'Guardar modo', color: 'teal-8' }
+      }).onOk(() => changeState('bot', chat.id))
     }
     return
   }
@@ -547,17 +973,28 @@ function toggleMode () {
     chat.status = 'open'
     append(chat, 'system', 'Tomaste la atención. Bot pausado (simulación)')
   } else {
-    $q.dialog({ title: 'Activar bot en esta conversación', message: 'Dejarás la atención manual. En esta demostración no se generarán respuestas automáticas.', cancel: { label: 'Cancelar', flat: true }, ok: { label: 'Activar bot', color: 'teal-8' } }).onOk(() => {
+    $q.dialog({
+      title: 'Activar bot en esta conversación',
+      message: 'Dejarás la atención manual. En esta demostración no se generarán respuestas automáticas.',
+      cancel: { label: 'Cancelar', flat: true },
+      ok: { label: 'Activar bot', color: 'teal-8' }
+    }).onOk(() => {
       if (!demo.value || !conversations.value.includes(chat) || chat.status === 'resolved') return
       chat.mode = 'bot'
       append(chat, 'system', 'Modo bot activado (simulación)')
     })
   }
 }
+
 function resolveChat () {
   const chat = selected.value
   if (!chat) return
-  $q.dialog({ title: 'Resolver atención', message: 'Podrás reabrir el caso para continuar.', cancel: { label: 'Cancelar', flat: true }, ok: { label: 'Resolver', color: 'teal-8' } }).onOk(() => {
+  $q.dialog({
+    title: 'Resolver atención',
+    message: 'Podrás reabrir el caso para continuar.',
+    cancel: { label: 'Cancelar', flat: true },
+    ok: { label: 'Resolver', color: 'teal-8' }
+  }).onOk(() => {
     if (!demo.value) {
       changeState('resolve', chat.id)
       return
@@ -568,6 +1005,7 @@ function resolveChat () {
     append(chat, 'system', 'Atención resuelta (simulación)')
   })
 }
+
 function reopenChat () {
   if (!selected.value) return
   if (!demo.value) {
@@ -578,6 +1016,7 @@ function reopenChat () {
   selected.value.mode = 'manual'
   append(selected.value, 'system', 'Atención reabierta en modo manual (simulación)')
 }
+
 function insertReply (text) {
   if (!canCompose.value || composeKind.value !== 'reply') return
   draft.value = `${draft.value}${draft.value ? '\n' : ''}${text}`.slice(0, 2000)
@@ -617,23 +1056,24 @@ function submit () {
   append(selected.value, author, text)
   draft.value = ''
 }
+
 watch([selectedId, () => lastMessage({ messages: selected.value?.messages })?.id], async () => {
   await nextTick()
   if (messageList.value) messageList.value.scrollTop = messageList.value.scrollHeight
 })
-// Los ejemplos y borradores no sobreviven a cambios de usuario o sucursal.
+
 watch(() => [store.user?.id, store.user?.agencia_id], () => {
   reset()
   branches.value = []
   refresh()
 }, { immediate: true })
+
 watch([search, filter, branchFilter], () => {
   if (page.value === 1) loadCases()
   else page.value = 1
 })
 watch(page, loadCases)
 
-// Vue limpia este watcher junto con la página al salir de la bandeja.
 let scheduleLiveSync = null
 watch(busy, () => scheduleLiveSync?.())
 
@@ -724,123 +1164,547 @@ watch([() => socketManager?.value, () => store.user?.id, () => store.user?.agenc
 onBeforeRouteLeave(() => {
   if (!Object.values(drafts.value).some(value => value.trim())) return true
   return new Promise(resolve => {
-    $q.dialog({ title: 'Hay borradores pendientes', message: 'Al salir se descartará el texto que aún no guardaste.', cancel: { label: 'Quedarme', flat: true }, ok: { label: 'Salir', color: 'teal-8' } }).onOk(() => resolve(true)).onCancel(() => resolve(false)).onDismiss(() => resolve(false))
+    $q.dialog({
+      title: 'Hay borradores pendientes',
+      message: 'Al salir se descartará el texto que aún no guardaste.',
+      cancel: { label: 'Quedarme', flat: true },
+      ok: { label: 'Salir', color: 'teal-8' }
+    }).onOk(() => resolve(true)).onCancel(() => resolve(false)).onDismiss(() => resolve(false))
   })
 })
 </script>
 
 <style scoped>
-.support-page { padding: 20px clamp(16px, 2vw, 32px); background: #f3f6f9; color: #243747; }
-.support-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
-h1, h2, h3, p { margin: 0; }
-h1 { font-size: 28px; line-height: 1.25; font-weight: 700; letter-spacing: -.5px; }
-h2 { font-size: 19px; line-height: 1.4; font-weight: 600; }
-h3 { font-size: 15px; line-height: 1.4; font-weight: 600; }
-.support-heading p { color: #526778; font-size: 14px; margin-top: 4px; }
-.connection-notice { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: #e8f3f2; border: 1px solid #cee5e1; border-radius: 12px; color: #285d58; margin-bottom: 14px; }
-.connection-notice strong, .connection-notice span:not(.q-badge) { display: block; font-size: 13px; }
-.connection-notice strong { font-size: 14px; }
-.scope-badge { margin-left: auto; flex-shrink: 0; max-width: 230px; white-space: normal; }
-.support-workspace { display: flex; height: max(505px, calc(100dvh - 200px)); border: 1px solid #dfe7ec; border-radius: 16px; background: white; overflow: hidden; box-shadow: 0 8px 30px #1a46550d; }
-.inbox-panel { display: flex; flex-direction: column; width: clamp(290px, 30%, 420px); flex-shrink: 0; border-right: 1px solid #e4ebef; }
-.inbox-top { padding: 20px 16px 0; }
-.inbox-scope { font-size: 13px; color: #526778; margin: 12px 0; }
-.inbox-tabs { margin: 0 -12px; }
-.inbox-tabs :deep(.q-tab) { padding: 0 8px; min-height: 44px; }
-.inbox-tabs :deep(.q-tab__label) { font-size: 13px; }
-.conversation-list { flex: 1; overflow-y: auto; }
-.conversation-item { display: flex; gap: 10px; width: 100%; padding: 18px 14px; text-align: left; border: 0; border-bottom: 1px solid #edf1f4; border-left: 3px solid transparent; background: white; color: inherit; cursor: pointer; font: inherit; }
-.conversation-item:hover { background: #f5faf9; }
-.conversation-item.active { background: #edf7f5; border-left-color: #148979; }
-.conversation-copy { flex: 1; min-width: 0; }
-.conversation-copy strong { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conversation-copy small { font-size: 12px; color: #526778; margin-left: 6px; white-space: nowrap; }
-.conversation-copy p { font-size: 14px; color: #526778; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 4px 0 8px; }
-.source-label, .state-label { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: #f0f3f7; color: #526778; }
-.state-label { background: #e5eeeb; color: #346454; }
-.inbox-empty { display: flex; align-items: center; flex-direction: column; text-align: center; gap: 9px; padding: 60px 24px; color: #7a8b97; font-size: 12px; }
-.inbox-empty strong { color: #425a6a; font-size: 14px; }
-.inbox-footer { padding: 14px; border-top: 1px solid #edf1f4; color: #7a8b97; font-size: 11px; text-align: center; }
-.welcome-panel { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px; text-align: center; background: radial-gradient(ellipse at top, #f2faf7, white 70%); }
-.welcome-icon { display: grid; place-items: center; width: 88px; height: 88px; background: #e0f0ec; color: #258673; border-radius: 28px; margin-bottom: 24px; }
-.welcome-panel h2 { font-size: 25px; letter-spacing: -.5px; }
-.welcome-panel > p { font-size: 15px; color: #526778; max-width: 360px; margin-top: 10px; }
-.chat-panel { display: flex; flex-direction: column; flex: 1; min-width: 0; }
-.chat-header { display: flex; align-items: center; gap: 10px; padding: 16px; border-bottom: 1px solid #edf1f4; }
-.chat-person { flex: 1; min-width: 0; }
-.chat-person strong, .chat-person span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-person strong { font-size: 17px; }
-.chat-person span { font-size: 13px; color: #526778; margin-top: 3px; }
-.chat-actions { display: flex; align-items: center; gap: 6px; }
-.chat-actions .q-btn { min-height: 40px; }
-.delete-label { margin-left: 6px; }
-.mode-bar { display: flex; align-items: center; gap: 10px; padding: 11px 16px; background: #f1f7f6; color: #366c62; }
-.mode-bar > div { flex: 1; }
-.mode-bar strong, .mode-bar span { display: block; font-size: 13px; }
-.mode-bar strong { font-size: 14px; }
-.order-strip { display: flex; gap: 8px; align-items: center; border: 0; border-bottom: 1px solid #e6edf3; background: #f6f8fc; padding: 10px 16px; color: #596f91; font-size: 11px; cursor: pointer; text-align: left; }
-.order-strip span { flex: 1; }
-.message-list { flex: 1; min-height: 100px; overflow-y: auto; padding: 12px clamp(16px, 2.5vw, 36px); background: #f4f7fa; }
-.demo-divider { font-size: 10px; letter-spacing: 1px; text-align: center; color: #95a1ac; margin-bottom: 22px; }
-.message-row { display: flex; align-items: flex-start; gap: 9px; margin: 12px 0; --message-avatar-size: 30px; }
-.message-row.outgoing { flex-direction: row-reverse; }
-.message-avatar { flex: none; margin-top: 3px; font-size: var(--message-avatar-size); background: #e9eef3; color: #456078; }
-.message-avatar :deep(.q-avatar__content) { font-size: 11px; font-weight: 700; }
-.message-avatar :deep(.q-icon) { font-size: 16px; }
-.customer-avatar { background: #e3eff4; color: #29546a; }
-.agent-avatar { background: #dcefe7; color: #216650; }
-.bot-avatar { background: #e6e8f8; color: #484a82; }
-.business-avatar { background: #fff; border: 1px solid #deebe7; }
-.business-avatar img { width: 84%; height: 84%; object-fit: contain; }
-.message-bubble { max-width: min(calc(100% - var(--message-avatar-size) - 9px), 66ch); padding: 12px 16px; border: 1px solid #e4ebef; background: white; border-radius: 4px 16px 16px; overflow-wrap: anywhere; }
-.outgoing .message-bubble { background: #e7f4ef; border-color: #d8eae3; border-radius: 14px 0 14px 14px; }
-.outgoing .bot-bubble { background: #eef0fa; border-color: #e1e5f4; }
-.outgoing .note-bubble { background: #fff5d9; border-color: #f1e4bf; }
-.message-bubble strong { font-size: 12px; color: #3d655e; }
-.message-bubble p { font-size: 16px; line-height: 1.5; white-space: pre-wrap; margin: 4px 0; }
-.bot-bubble p strong { font-size: inherit; color: #282b55; }
-.message-bubble small { display: block; text-align: right; font-size: 12px; color: #526778; }
-.system-message { text-align: center; font-size: 11px; color: #788996; margin: 18px 0; }
-.composer { padding: 14px 16px; border-top: 1px solid #e4ebef; }
-.composer :deep(textarea) { min-height: 66px; max-height: 144px; font-size: 16px; overflow-y: auto !important; }
-.composer-bottom .q-btn { min-height: 42px; }
-.composer-bottom { display: flex; gap: 12px; justify-content: space-between; align-items: center; margin-top: 10px; }
-.composer-bottom > span { font-size: 12px; color: #526778; }
-.support-details { width: 380px; max-width: 95vw; }
-.support-details dl { margin: 22px 0; }
-.support-details dt { font-size: 11px; color: #7a8b97; margin-top: 16px; }
-.support-details dd { margin: 4px 0 0; font-size: 14px; }
-.detail-order { border: 1px solid #dfe7ec; border-radius: 10px; padding: 16px; }
-.detail-order p { margin: 12px 0; font-size: 13px; }
-.detail-hint { font-size: 12px; color: #7a8b97; margin-top: 20px; }
-.mobile-back { display: none; }
-@media (max-width: 1100px) {
-  .support-page { padding: 16px; }
-  .inbox-panel { width: 280px; }
-  .scope-badge { display: none; }
-  .support-heading { flex-wrap: wrap; }
-  .delete-label { display: none; }
+.support-page {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 54px);
+  min-height: 540px;
+  padding: 8px 12px 10px;
+  background: #f1f5f9;
+  color: #1e293b;
+  overflow: hidden;
 }
-@media (max-width: 750px) {
-  .support-page { padding: 12px; }
-  h1 { font-size: 23px; }
-  .support-workspace { height: max(475px, calc(100dvh - 215px)); }
+
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 16px; line-height: 1.2; font-weight: 700; letter-spacing: -.3px; color: #0f172a; }
+h2 { font-size: 17px; line-height: 1.3; font-weight: 700; color: #0f172a; }
+h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
+
+/* Barra superior minimalista */
+.support-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 38px;
+  margin-bottom: 8px;
+  padding: 0 2px;
+  flex-shrink: 0;
+}
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #ccfbf1;
+  color: #0f766e;
+}
+.scope-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.scope-admin { background: #e0e7ff; color: #3730a3; border: 1px solid #c7d2fe; }
+.scope-branch { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
+
+.live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: default;
+}
+.live-dot { width: 7px; height: 7px; border-radius: 50%; }
+.live-on { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+.live-on .live-dot { background: #10b981; box-shadow: 0 0 0 2px #a7f3d080; }
+.live-idle { background: #f8fafc; color: #64748b; border: 1px solid #e2e8f0; }
+.live-idle .live-dot { background: #94a3b8; }
+.live-demo { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
+.live-demo .live-dot { background: #f59e0b; }
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.admin-btn {
+  font-size: 12.5px;
+  font-weight: 600;
+  border-radius: 8px;
+  padding: 4px 10px;
+}
+.btn-catalog { background: #ecfdf5; color: #0f766e; border: 1px solid #a7f3d0; }
+.btn-ai { background: #ede9fe; color: #5b21b6; border: 1px solid #ddd6fe; }
+.btn-demo { color: #475569; border: 1px solid #cbd5e1; background: white; }
+.btn-new { padding: 4px 12px; }
+
+.error-banner {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+/* Área principal de trabajo a pantalla completa */
+.support-workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  border: 1px solid #dbe3ec;
+  border-radius: 14px;
+  background: #ffffff;
+  overflow: hidden;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
+}
+
+/* Columna izquierda: Bandeja */
+.inbox-panel {
+  display: flex;
+  flex-direction: column;
+  width: clamp(290px, 27%, 375px);
+  flex-shrink: 0;
+  border-right: 1px solid #e2e8f0;
+  background: #ffffff;
+}
+.inbox-top {
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid #edf2f7;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.search-input { flex: 1; }
+.search-input :deep(.q-field__control),
+.branch-select :deep(.q-field__control) {
+  min-height: 34px;
+  height: 34px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.search-input :deep(.q-field__marginal),
+.branch-select :deep(.q-field__marginal) {
+  height: 34px;
+}
+
+/* Filtros de estado con color */
+.status-filter-bar {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.status-filter-bar::-webkit-scrollbar { display: none; }
+.status-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all .15s ease;
+}
+.status-filter-pill:hover { background: #f1f5f9; }
+.status-dot { width: 7px; height: 7px; border-radius: 50%; }
+.dot-pending { background: #f59e0b; }
+.dot-open { background: #0284c7; }
+.dot-resolved { background: #16a34a; }
+
+.pill-all.active { background: #0f172a; color: #ffffff; border-color: #0f172a; }
+.pill-pending.active { background: #fef3c7; color: #92400e; border-color: #f59e0b; }
+.pill-open.active { background: #e0f2fe; color: #075985; border-color: #0284c7; }
+.pill-resolved.active { background: #dcfce7; color: #166534; border-color: #16a34a; }
+
+.pill-count {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.12);
+}
+.pill-all.active .pill-count { background: rgba(255, 255, 255, 0.22); }
+
+.inbox-progress { flex-shrink: 0; }
+.conversation-list { flex: 1; overflow-y: auto; }
+
+.conversation-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 12px;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px solid #f1f5f9;
+  border-left: 3px solid transparent;
+  background: #ffffff;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  transition: background .12s ease;
+}
+.conversation-item:hover { background: #f8fafc; }
+.conversation-item.item-pending { border-left-color: #fbbf24; }
+.conversation-item.item-open { border-left-color: #38bdf8; }
+.conversation-item.item-resolved { border-left-color: #4ade80; }
+.conversation-item.unassigned { background: #fffbeb; border-left-color: #f97316; }
+.conversation-item.active { background: #f0fdfa !important; border-left-color: #0d9488 !important; }
+
+.chat-list-avatar { font-size: 12.5px; font-weight: 700; flex-shrink: 0; }
+.avatar-pending { background: #fef3c7; color: #92400e; }
+.avatar-open { background: #e0f2fe; color: #075985; }
+.avatar-resolved { background: #dcfce7; color: #166534; }
+
+.conversation-copy { flex: 1; min-width: 0; }
+.chat-name { font-size: 13.5px; font-weight: 700; color: #0f172a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-time { font-size: 11px; color: #64748b; margin-left: 6px; white-space: nowrap; }
+.chat-preview { font-size: 12.5px; color: #475569; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 2px 0 6px; }
+
+/* Etiquetas semánticas con color */
+.tag-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.tag-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+.tag-status-pending { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
+.tag-status-open { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
+.tag-status-resolved { background: #dcfce7; color: #15803d; border: 1px solid #bbf7d0; }
+
+.tag-order { background: #ccfbf1; color: #0f766e; border: 1px solid #99f6e4; }
+.tag-source-whatsapp { background: #ecfdf5; color: #15803d; }
+.tag-source-web { background: #e0e7ff; color: #4338ca; }
+.tag-source-app { background: #fae8ff; color: #a21caf; }
+.tag-source-direct { background: #f1f5f9; color: #475569; }
+
+.tag-unassigned { background: #ffedd5; color: #c2410c; border: 1px solid #fed7aa; }
+.tag-branch { background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0; }
+.tag-bot { background: #ede9fe; color: #6d28d9; border: 1px solid #ddd6fe; }
+
+.inbox-empty {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  text-align: center;
+  gap: 6px;
+  padding: 44px 20px;
+  color: #64748b;
+  font-size: 12px;
+}
+.inbox-empty strong { color: #334155; font-size: 13.5px; }
+.inbox-pagination { padding: 6px; align-self: center; border-top: 1px solid #f1f5f9; width: 100%; justify-content: center; }
+
+/* Panel de bienvenida */
+.welcome-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  text-align: center;
+  background: radial-gradient(ellipse at top, #f0fdfa, #ffffff 68%);
+}
+.welcome-icon {
+  display: grid;
+  place-items: center;
+  width: 68px;
+  height: 68px;
+  background: #ccfbf1;
+  color: #0f766e;
+  border-radius: 20px;
+  margin-bottom: 16px;
+}
+.welcome-panel h2 { font-size: 21px; letter-spacing: -.4px; }
+.welcome-panel > p { font-size: 13.5px; color: #64748b; max-width: 360px; margin-top: 6px; }
+.legend-pills { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; margin-top: 18px; }
+
+/* Panel de conversación maximizado */
+.chat-panel { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.chat-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid #e2e8f0;
+  background: #ffffff;
+  flex-shrink: 0;
+}
+.chat-person { flex: 1; min-width: 0; }
+.person-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.person-top strong {
+  font-size: 15px;
+  font-weight: 700;
+  color: #0f172a;
+  margin-right: 2px;
+}
+.chat-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.action-btn { font-size: 12.5px; font-weight: 600; border-radius: 8px; padding: 3px 10px; }
+.btn-resolve { color: #15803d !important; }
+
+/* Franja compacta de modo / asignación rápida */
+.mode-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  font-size: 12.5px;
+  border-bottom: 1px solid #e2e8f0;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.mode-bot { background: #f5f3ff; color: #5b21b6; border-bottom-color: #ddd6fe; }
+.mode-manual { background: #f0f9ff; color: #0369a1; border-bottom-color: #bae6fd; }
+.mode-unassigned { background: #fff7ed; color: #c2410c; border-bottom-color: #fed7aa; }
+.mode-resolved { background: #f0fdf4; color: #15803d; border-bottom-color: #bbf7d0; }
+
+.mode-copy {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: 1;
+  min-width: 180px;
+  flex-wrap: wrap;
+}
+.mode-copy strong { font-weight: 700; }
+.mode-hint { opacity: .9; font-size: 12px; }
+.indicator-badge { font-weight: 600; }
+
+.quick-assign {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.quick-assign-select { min-width: 210px; }
+.quick-assign-select :deep(.q-field__control),
+.quick-assign-select :deep(.q-field__marginal) {
+  min-height: 30px;
+  height: 30px;
+  font-size: 12px;
+}
+
+/* Tira de pedido compacta */
+.order-strip {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  border-bottom: 1px solid #ccebd7;
+  background: #ecfdf5;
+  padding: 5px 14px;
+  color: #065f46;
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.order-pill { display: inline-flex; align-items: center; gap: 5px; font-weight: 700; color: #047857; }
+.order-total { font-weight: 700; background: #d1fae5; padding: 1px 8px; border-radius: 999px; }
+.order-branch { flex: 1; color: #0f766e; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Historial de mensajes amplio y limpio */
+.message-list {
+  flex: 1;
+  min-height: 120px;
+  overflow-y: auto;
+  padding: 14px clamp(16px, 2.5vw, 34px);
+  background: #f4f6f9;
+}
+.demo-divider {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .8px;
+  text-align: center;
+  color: #64748b;
+  margin-bottom: 14px;
+}
+.message-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0;
+  --message-avatar-size: 28px;
+}
+.message-row.outgoing { flex-direction: row-reverse; }
+.message-avatar { flex: none; margin-top: 2px; font-size: var(--message-avatar-size); background: #e2e8f0; color: #334155; }
+.message-avatar :deep(.q-avatar__content) { font-size: 10.5px; font-weight: 700; }
+.message-avatar :deep(.q-icon) { font-size: 15px; }
+.customer-avatar { background: #dbeafe; color: #1e40af; }
+.agent-avatar { background: #ccfbf1; color: #0f766e; }
+.bot-avatar { background: #ede9fe; color: #5b21b6; }
+.business-avatar { background: #ffffff; border: 1px solid #cbd5e1; }
+.business-avatar img { width: 84%; height: 84%; object-fit: contain; }
+
+.message-bubble {
+  max-width: min(calc(100% - var(--message-avatar-size) - 8px), 74ch);
+  padding: 9px 13px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  border-radius: 4px 14px 14px 14px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  overflow-wrap: anywhere;
+}
+.outgoing .message-bubble {
+  background: #e6f7f1;
+  border-color: #c6ebe0;
+  border-radius: 14px 4px 14px 14px;
+}
+.outgoing .bot-bubble { background: #f3f0ff; border-color: #ddd6fe; }
+.outgoing .note-bubble { background: #fef9c3; border-color: #fde047; }
+
+.bubble-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 3px;
+}
+.author-badge { font-size: 11px; font-weight: 700; }
+.author-customer { color: #1d4ed8; }
+.author-bot { color: #6d28d9; }
+.author-agent { color: #0f766e; }
+.author-whatsapp_app { color: #15803d; }
+.author-note { color: #a16207; }
+
+.message-bubble p {
+  font-size: 14.5px;
+  line-height: 1.48;
+  color: #0f172a;
+  white-space: pre-wrap;
+  margin: 2px 0 0;
+}
+.bot-bubble p strong { font-size: inherit; color: #3b0764; }
+.bubble-meta small { font-size: 10.5px; color: #64748b; white-space: nowrap; }
+
+.system-message { text-align: center; margin: 12px 0; }
+.system-message span {
+  display: inline-block;
+  font-size: 11px;
+  color: #475569;
+  background: #e2e8f080;
+  padding: 2px 10px;
+  border-radius: 999px;
+}
+
+/* Redactor inferior compacto de una fila auto-expandible */
+.composer {
+  padding: 8px 14px 10px;
+  border-top: 1px solid #e2e8f0;
+  background: #ffffff;
+  flex-shrink: 0;
+}
+.composer-note { background: #fffef5; }
+.composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.composer-modes {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.composer-channel { font-size: 11.5px; color: #64748b; }
+
+.composer-input-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.composer-field { flex: 1; }
+.composer-field :deep(.q-field__control) { border-radius: 10px; }
+.composer-field :deep(textarea) {
+  min-height: 36px;
+  max-height: 128px;
+  font-size: 14.5px;
+  line-height: 1.4;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  overflow-y: auto !important;
+}
+.send-btn {
+  min-height: 40px;
+  border-radius: 10px;
+  padding: 0 14px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.support-details { width: 380px; max-width: 95vw; }
+.support-details dl { margin: 14px 0; }
+.support-details dt { font-size: 11px; color: #64748b; margin-top: 12px; font-weight: 600; }
+.support-details dd { margin: 3px 0 0; font-size: 13.5px; }
+.detail-order { border: 1px solid #dbe3ec; border-radius: 10px; padding: 12px; background: #f8fafc; margin-top: 12px; }
+.detail-order p { margin: 8px 0; font-size: 12.5px; }
+.detail-hint { font-size: 12px; color: #64748b; margin-top: 10px; }
+
+.mobile-back { display: none; }
+
+@media (max-width: 1100px) {
+  .inbox-panel { width: 280px; }
+  .composer-channel { display: none; }
+}
+@media (max-width: 760px) {
+  .support-page { padding: 6px 8px; height: calc(100dvh - 50px); }
   .inbox-panel { width: 100%; border-right: 0; }
   .welcome-panel { display: none; }
   .has-selection .inbox-panel { display: none; }
   .mobile-back { display: inline-flex; }
-  .chat-header { padding: 12px 8px; gap: 6px; }
+  .chat-header { padding: 8px; gap: 6px; }
   .chat-header > .q-avatar { display: none; }
-  .chat-person strong { font-size: 15px; }
-  .chat-actions { gap: 3px; }
-  .chat-actions .q-btn { padding-inline: 7px; }
-  .mode-bar { padding: 10px; flex-wrap: wrap; }
-  .mode-bar span { font-size: 12px; }
-  .message-list { padding: 12px; }
-  .message-row { --message-avatar-size: 26px; }
-  .message-bubble { padding: 10px 12px; }
-  .composer { padding: 10px; }
-  .composer-bottom > span { max-width: 130px; }
-  .order-strip span { display: none; }
+  .composer-input-row { flex-direction: column; align-items: stretch; }
+  .send-btn { width: 100%; }
 }
 </style>

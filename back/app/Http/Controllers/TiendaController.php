@@ -14,7 +14,9 @@ class TiendaController extends Controller
     }
 
     function sucursales(){
-        return \App\Models\Agencia::where('status','ACTIVO')->get();
+        return \App\Models\Agencia::where('status', 'ACTIVO')
+            ->get()
+            ->map(fn (\App\Models\Agencia $agencia) => \App\Services\TiendaWebService::presentPublicAgencia($agencia));
     }
 
     public function productos(Request $request)

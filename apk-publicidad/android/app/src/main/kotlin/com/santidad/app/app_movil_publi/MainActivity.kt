@@ -17,11 +17,14 @@ class MainActivity : FlutterActivity() {
     companion object {
         const val EXTRA_AUTOSTART_LAUNCH = "com.santidad.app.extra.AUTOSTART_LAUNCH"
         private const val AUTOSTART_CHANNEL = "com.santidad.app/autostart"
+        private const val VIDEO_CHANNEL = "com.santidad.app/video"
         private const val HOME_ROLE_REQUEST_CODE = 6101
         private const val HOME_SETTINGS_REQUEST_CODE = 6102
         private const val OVERLAY_REQUEST_CODE = 6103
         private const val MAX_HOME_VERIFICATION_ATTEMPTS = 6
     }
+
+    private var nativeVideoOverlay: NativeVideoOverlay? = null
 
     private enum class PendingRequest {
         HOME,
@@ -84,6 +87,14 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        val videoChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VIDEO_CHANNEL)
+        nativeVideoOverlay?.release()
+        val overlay = NativeVideoOverlay(this, videoChannel)
+        nativeVideoOverlay = overlay
+        videoChannel.setMethodCallHandler { call, result ->
+            overlay.handleMethodCall(call, result)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -92,15 +103,23 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onPause() {
+        nativeVideoOverlay?.onActivityPause()
         if (pendingResult != null) externalScreenOpened = true
         super.onPause()
     }
 
     override fun onPostResume() {
         super.onPostResume()
+        nativeVideoOverlay?.onActivityResume()
         if (pendingResult != null && externalScreenOpened) {
             schedulePendingVerification()
         }
+    }
+
+    override fun onDestroy() {
+        nativeVideoOverlay?.release()
+        nativeVideoOverlay = null
+        super.onDestroy()
     }
 
     @Deprecated("Deprecated in Android; retained for system settings compatibility")

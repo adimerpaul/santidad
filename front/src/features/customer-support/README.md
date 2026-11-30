@@ -48,17 +48,20 @@ En un entorno de prueba, desde `back`, revisa `php artisan migrate:status` y apl
 | `WHATSAPP_BOT_ENABLED` | `true` permite respuestas automáticas. El valor por defecto es `false`. Los casos manuales requieren **Activar bot** desde la bandeja. |
 | `WHATSAPP_CONTEXT_HOURS` | 48 horas por defecto. Admite de 1 a 168 horas. |
 | `WHATSAPP_CATALOG_PRICE_CHANNEL` | Vacía omite precios. `physical` permite cotizar el precio vigente de mostrador en la sucursal identificada. |
-| `AI_ENABLED`, `AI_PROVIDER` | `AI_ENABLED` es la preferencia inicial del panel. El proveedor para la prueba de conexión es `cloudflare`. |
-| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | ID de la cuenta y token de API con acceso de Workers AI para esa cuenta. Guárdalos en el entorno privado de Laravel. |
-| `CLOUDFLARE_AI_MODEL` | Modelo para la prueba de conexión. Por defecto, `@cf/ibm-granite/granite-4.0-h-micro`. |
-| `CLOUDFLARE_AI_DAILY_NEURONS`, `CLOUDFLARE_AI_RESERVE_NEURONS` | Cupo local diario de 10 000 y reserva de 100 por llamada por defecto. El contador usa UTC y ajusta la reserva al consumo que reporta la API cuando está disponible. Revisa el consumo total de la cuenta en Cloudflare. |
-| `AI_TIMEOUT`, `AI_MAX_OUTPUT_TOKENS` | 4 segundos y 256 tokens de salida por defecto para la prueba. |
-| `AI_PER_USER_PER_MINUTE`, `AI_CONCURRENCY` | 2 pruebas por minuto y 2 solicitudes simultáneas por defecto. Usa una caché compartida entre procesos para mantener el límite global. |
-| `WHATSAPP_PUBLIC_DELIVERY`, `WHATSAPP_PUBLIC_PAGOS` | Textos públicos aprobados para consultas sobre entregas y medios de pago. |
+| AI_ENABLED, AI_PROVIDER | Preferencia inicial de IA y proveedor cloudflare. El panel prevalece después de guardar. |
+| WHATSAPP_AI_TRANSPORT | cloudflare_queue. |
+| CLOUDFLARE_WORKER_URL, CLOUDFLARE_WORKER_SHARED_SECRET | Worker HTTPS y secreto de al menos 64 caracteres. |
+| CLOUDFLARE_DISPATCH_TIMEOUT | Hasta 2 segundos para publicar referencias de mensajes. |
+| CLOUDFLARE_AI_MODEL, CLOUDFLARE_AI_FALLBACK_MODEL | Granite principal y respaldo GPT-OSS opcional. |
+| CLOUDFLARE_AI_DAILY_NEURONS, CLOUDFLARE_AI_RESERVE_NEURONS | Cupo local y reserva estimada. |
+| AI_MAX_MODEL_CALLS | Máximo de tres inferencias por evento. |
+| WHATSAPP_PUBLIC_DELIVERY, WHATSAPP_PUBLIC_PAGOS | Información pública aprobada. |
 
-[API de Workers AI](https://developers.cloudflare.com/workers-ai/get-started/rest-api/) · [Uso y precios](https://developers.cloudflare.com/workers-ai/platform/pricing/)
+La migración 2026_11_24_000002_create_whatsapp_ai_events.php agrega eventos, nonces y reservas de consumo. Laravel publica la referencia después de confirmar la transacción. Cloudflare Queues activa el consumidor push y Workers AI procesa la interpretación y el tono.
 
-El bot usa las reglas locales después de responder al webhook. Revisa el modo del caso, el último mensaje y la ventana de 24 horas antes de enviar. Al actualizar una instalación que usaba la cola MySQL de WhatsApp, detén y deshabilita el proceso dedicado a esa cola. La tabla histórica se conserva para revisión y los trabajos antiguos quedan sin ejecutar.
+Control de IA permite activar IA, seleccionar modelos, definir presupuesto, activar contingencia, probar conexión y preguntas ficticias y revisar eventos conocidos. Las métricas se actualizan al abrir el panel o por una acción del administrador.
+
+La [guía del Worker](../../../../whatsapp-worker/README.md) contiene pasos de configuración, cuotas verificadas, comandos PowerShell, seguridad y límites de recuperación. La integración queda desactivada por defecto.
 
 ### Horarios y catálogo
 

@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\SupportCase;
 use App\Services\SupportRealtime;
 use App\Services\WhatsAppSupportBot;
+use App\Services\CloudflareWhatsAppDispatcher;
+use App\Models\SupportMessage;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
@@ -59,7 +61,9 @@ class WhatsAppTestWebhookController extends Controller
         if ($botInputs) {
             app()->terminating(function () use ($bot, $botInputs) {
                 foreach ($botInputs as $caseId => [$inboundId, $choice, $location]) {
-                    $bot->respond($caseId, $inboundId, $choice, $location);
+                    if (!app(CloudflareWhatsAppDispatcher::class)->dispatch($caseId, $inboundId, $choice, $location)) {
+                        $bot->respond($caseId, $inboundId, $choice, $location);
+                    }
                 }
             });
         }
@@ -98,10 +102,19 @@ class WhatsAppTestWebhookController extends Controller
                         default => null,
                     } : null;
                     $choice = $reply['id'] ?? null;
-                    $choice = is_string($choice) && preg_match('/\Asupport:(?:menu:[1-4]|branch:[1-9][0-9]{0,17})\z/', $choice) ? $choice : null;
+                    $choice = is_string($choice) && preg_match(
+                        '/\Asupport:(?:menu:[1-4]|branch:[1-9][0-9]{0,17}|prod:[1-9][0-9]{0,17}|greet:(?:branches|hours|products|complaints)|product:(?:pharmacist|branches|hours|promotions))\z/',
+                        $choice
+                    ) ? $choice : null;
                     $location = !$fromApp && $type === 'location' ? $this->location($message['location'] ?? null) : null;
-                    $text = $location !== null ? 'Ubicación compartida' : ($choice !== null ? ($reply['title'] ?? null) : data_get($message, 'text.body'));
-                    if (($type !== 'text' && $choice === null && $location === null) || !is_string($text) || trim($text) === '' ||
+                    $mediaText = !$fromApp ? $this->mediaDescription($type, $message) : null;
+                    if ($mediaText !== null && $choice === null) {
+                        $choice = 'support:media:' . $type;
+                    }
+                    $text = $location !== null
+                        ? 'Ubicación compartida'
+                        : ($mediaText ?? ($choice !== null ? ($reply['title'] ?? null) : data_get($message, 'text.body')));
+                    if (($type !== 'text' && $choice === null && $location === null && $mediaText === null) || !is_string($text) || trim($text) === '' ||
                         !is_string($contact) || trim($contact) === '' ||
                         ($fromApp && !preg_match('/\A[1-9][0-9]{5,14}\z/', $contact))) {
                         $events[$event['event_key']] = $event;
@@ -156,6 +169,22 @@ class WhatsAppTestWebhookController extends Controller
         return is_finite($lat) && is_finite($lng) && abs($lat) <= 90 && abs($lng) <= 180 ? [$lat, $lng] : null;
     }
 
+    private function mediaDescription(mixed $type, array $message): ?string
+    {
+        if (!is_string($type) || !in_array($type, ['image', 'audio', 'voice', 'document', 'video'], true)) {
+            return null;
+        }
+        $caption = data_get($message, "$type.caption");
+        $cleanCaption = is_string($caption) && trim($caption) !== '' ? mb_substr(trim($caption), 0, 280) : null;
+
+        return match ($type) {
+            'image' => $cleanCaption ? "📷 Imagen recibida: $cleanCaption" : '📷 Imagen recibida (consulta o receta)',
+            'audio', 'voice' => '🎤 Nota de voz recibida',
+            'document' => $cleanCaption ? "📄 Documento recibido: $cleanCaption" : '📄 Documento recibido',
+            'video' => $cleanCaption ? "🎥 Video recibido: $cleanCaption" : '🎥 Video recibido',
+        };
+    }
+
     private function testEvent(string $phoneId, string $kind, mixed $id, \DateTimeInterface $receivedAt): ?array
     {
         if (!is_string($id) || $id === '') {
@@ -187,7 +216,9 @@ class WhatsAppTestWebhookController extends Controller
         return DB::transaction(function () use ($event, $contact, $name, $text, $timestamp, $botEnabled) {
             // El registro del evento y el mensaje se confirman juntos para admitir reintentos de Meta.
             if (!DB::table('whatsapp_test_events')->insertOrIgnore($event)) {
-                return null;
+                $message = SupportMessage::where('whatsapp_event_key', $event['event_key'])->first();
+                $case = $message ? SupportCase::find($message->support_case_id) : null;
+                return $case && $message->author === 'customer' && $botEnabled ? [$case, $message->id] : null;
             }
 
             $threadKey = hash('sha256', $event['phone_number_id'] . ':' . $contact);
@@ -214,12 +245,45 @@ class WhatsAppTestWebhookController extends Controller
                     $case->whatsapp_phone_id = $event['phone_number_id'];
                     $case->whatsapp_last_inbound = min($sentAt, $receivedAt->getTimestamp());
                 }
-                if ($case->status === 'resolved') {
-                    $case->status = $case->agencia_id ? 'open' : 'pending';
-                    $case->mode = 'manual';
+                $intake = app(\App\Services\WhatsAppOrderIntake::class)->detect($text);
+                $alreadyHandledIntake = false;
+                if ($intake !== null && $case->status !== 'resolved') {
+                    if (($intake['kind'] ?? null) === 'order' && !empty($intake['order_id']) && (int) $case->order_id === (int) $intake['order_id']) {
+                        $alreadyHandledIntake = true;
+                    } elseif (
+                        ($intake['kind'] ?? null) === 'branch_consultation'
+                        && $case->mode === 'manual'
+                        && !empty($intake['branch_id'])
+                        && (int) $case->agencia_id === (int) $intake['branch_id']
+                        && $case->messages()->where('author', 'bot')->where('created_at', '>=', now()->subHours(2))->exists()
+                    ) {
+                        $alreadyHandledIntake = true;
+                    }
                 }
-                if ($case->customer_name === self::UNKNOWN_CONTACT) {
-                    $case->customer_name = $name;
+                if ($intake !== null && !$alreadyHandledIntake) {
+                    app(\App\Services\WhatsAppOrderIntake::class)->applyToCase($case, $intake, $name, $deliverToBot);
+                } else {
+                    if ($case->status === 'resolved') {
+                        $reopenWithBot = $botEnabled && $case->updated_at
+                            && \Illuminate\Support\Carbon::parse($case->updated_at)->lt(\Illuminate\Support\Carbon::parse($receivedAt)->subHours(12));
+                        if ($reopenWithBot) {
+                            $case->status = 'pending';
+                            $case->mode = 'bot';
+                            $case->agencia_id = null;
+                            $case->order_id = null;
+                            $case->whatsapp_bot_step = null;
+                            $case->whatsapp_context = null;
+                            $case->whatsapp_context_expires_at = null;
+                            $case->whatsapp_indicator = null;
+                            $case->whatsapp_handoff_reason = null;
+                        } else {
+                            $case->status = $case->agencia_id ? 'open' : 'pending';
+                            $case->mode = 'manual';
+                        }
+                    }
+                    if ($case->customer_name === self::UNKNOWN_CONTACT) {
+                        $case->customer_name = $name;
+                    }
                 }
             } elseif ($case->mode === 'bot') {
                 $case->mode = 'manual';
@@ -230,7 +294,9 @@ class WhatsAppTestWebhookController extends Controller
                 $case->whatsapp_handoff_reason = 'El equipo respondió desde WhatsApp Business';
             }
             $case->touch();
-            $message = $case->messages()->create(['author' => $fromApp ? 'whatsapp_app' : 'customer', 'text' => $text]);
+            $message = $case->messages()->make(['author' => $fromApp ? 'whatsapp_app' : 'customer', 'text' => $text]);
+            $message->whatsapp_event_key = $event['event_key'];
+            $message->save();
 
             $inboundId = $deliverToBot && $case->mode === 'bot' ? $message->id : null;
 

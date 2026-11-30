@@ -19,6 +19,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        $invalidateWhatsAppDirectory = fn () => \Illuminate\Support\Facades\Cache::forget('whatsapp-public-branches');
+        \App\Models\Agencia::saved($invalidateWhatsAppDirectory);
+        \App\Models\Agencia::deleted($invalidateWhatsAppDirectory);
     }
 }

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -13,15 +12,7 @@ class PedidosView extends StatelessWidget {
   const PedidosView({super.key});
 
   Future<void> _reenviar(BuildContext context, Pedido pd) async {
-    var destino = pd.whatsapp.replaceAll(RegExp(r'\D'), '');
-    if (destino.isEmpty) {
-      destino = (dotenv.env['WHATSAPP'] ?? '').replaceAll(RegExp(r'\D'), '');
-    }
-    if (destino.isEmpty) {
-      showToast(context, 'No hay un número de WhatsApp configurado',
-          icon: Icons.error_outline);
-      return;
-    }
+    final destino = whatsappCentralNumero();
     final uri = Uri.parse(
       'https://wa.me/$destino?text=${Uri.encodeComponent(mensajeWhatsAppPedido(pd))}',
     );

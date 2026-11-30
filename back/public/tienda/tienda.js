@@ -131,7 +131,7 @@
         if (map && m) { map.flyTo(m.getLatLng(), 17, { duration: reduceMotion ? 0 : 0.8 }); m.openPopup(); }
         if (dir) dir.href = btn.dataset.dir || '#';
         if (tel) { tel.href = btn.dataset.tel || '#'; tel.hidden = !btn.dataset.tel; }
-        if (wa) wa.href = 'https://wa.me/' + (btn.dataset.wa || SD.whatsapp);
+        if (wa) wa.href = btn.dataset.waHref || ('https://wa.me/' + (btn.dataset.wa || SD.whatsapp));
       });
     });
   });
@@ -332,7 +332,7 @@
     }
     var opt = pickup.options[pickup.selectedIndex];
     var sucursal = opt ? opt.dataset.name : '';
-    var wa = delivery === 'recojo' && opt && opt.dataset.wa ? opt.dataset.wa : SD.whatsapp;
+    var wa = SD.whatsapp;
     // Abrir la pestaña ya, dentro del clic, para que el navegador no la bloquee
     var win = window.open('', '_blank');
     btn.dataset.busy = '1'; btn.setAttribute('aria-disabled', 'true'); btn.style.opacity = '.7';

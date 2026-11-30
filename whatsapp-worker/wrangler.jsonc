@@ -1,0 +1,40 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "santidad-whatsapp-bot",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-24",
+  "workers_dev": true,
+  "ai": { "binding": "AI" },
+  "vars": {
+    "AI_ENABLED": "false",
+    "AI_PRIMARY_MODEL": "@cf/openai/gpt-oss-120b",
+    "AI_FALLBACK_MODEL": "",
+    "AI_MAX_INPUT_BYTES": "12288",
+    "AI_MAX_OUTPUT_TOKENS": "2000",
+    "AI_TOTAL_TIMEOUT_MS": "28000"
+  },
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
+  },
+  "queues": {
+    "producers": [{ "binding": "MESSAGES", "queue": "santidad-whatsapp-messages" }],
+    "consumers": [
+      {
+        "queue": "santidad-whatsapp-messages",
+        "max_batch_size": 1,
+        "max_batch_timeout": 0,
+        "max_concurrency": 2,
+        "max_retries": 2,
+        "dead_letter_queue": "santidad-whatsapp-failed"
+      },
+      {
+        "queue": "santidad-whatsapp-failed",
+        "max_batch_size": 1,
+        "max_batch_timeout": 0,
+        "max_concurrency": 1,
+        "max_retries": 2
+      }
+    ]
+  }
+}

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,13 @@ class AdMediaStore {
   AdMediaStore(this.scope, {this.directoryProvider});
   static const channel = MethodChannel('com.santidad.app/autostart');
   final Set<String> _verified = {};
+
+  static Future<String> _computeFileSha256(String path) {
+    return Isolate.run(() async {
+      final digest = await sha256.bind(File(path).openRead()).first;
+      return digest.toString();
+    });
+  }
   Future<Directory> get directory async {
     if (directoryProvider != null) return directoryProvider!();
     final root = await getApplicationDocumentsDirectory();
@@ -54,8 +62,7 @@ class AdMediaStore {
           (expectedHash ?? '');
       if (_verified.contains(cacheKey)) return true;
       if (expectedHash != null &&
-          (await sha256.bind(candidate.openRead()).first).toString() !=
-              expectedHash)
+          await _computeFileSha256(candidate.path) != expectedHash)
         return false;
       _verified.add(cacheKey);
       return true;

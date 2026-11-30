@@ -20,9 +20,12 @@ const String _env = String.fromEnvironment(
   'ENV',
   defaultValue: kReleaseMode ? 'production' : 'development',
 );
-const String appVersion = 'v18.10.26';
+const String appVersion = 'v2026.11.29';
 const MethodChannel _autoStartChannel = MethodChannel(
   'com.santidad.app/autostart',
+);
+const MethodChannel _videoChannel = MethodChannel(
+  'com.santidad.app/video',
 );
 const Duration _imageDuration = Duration(seconds: 10);
 
@@ -102,6 +105,9 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
   }
 
   VideoPlayerController? _controller;
+  bool get _useNativeVideo => !kIsWeb && Platform.isAndroid;
+  bool _nativeVideoActive = false;
+  String? _nativeVideoPath;
   List<Map<String, dynamic>> _playlist = [];
   int _currentIndex = 0;
   String? _localPath;
@@ -137,14 +143,92 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (_useNativeVideo) {
+      _videoChannel.setMethodCallHandler(_handleNativeVideoCallback);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _playerFocusNode.requestFocus();
     });
     _syncTimer = Timer.periodic(
-      const Duration(milliseconds: 250),
+      const Duration(seconds: 1),
       (_) => _syncPlayback(),
     );
     _initApp();
+  }
+
+  Future<dynamic> _handleNativeVideoCallback(MethodCall call) async {
+    if (!mounted) return null;
+    final args = call.arguments is Map
+        ? Map<String, dynamic>.from(call.arguments as Map)
+        : const <String, dynamic>{};
+    final gen = (args['generation'] as num?)?.toInt();
+    if (gen != null && gen != _playGeneration) return null;
+
+    switch (call.method) {
+      case 'onFirstFrame':
+        _lastProgressTick = _serverClock.tick;
+        break;
+      case 'onCompleted':
+        _handleVideoCompleted();
+        break;
+      case 'onError':
+        print('⚠️ Native video error: ${args['message']}');
+        _nativeVideoActive = false;
+        _nativeVideoPath = null;
+        _showFallback();
+        break;
+    }
+    return null;
+  }
+
+  Future<void> _stopNativeVideo({int? generation}) async {
+    if (!_useNativeVideo) return;
+    _nativeVideoActive = false;
+    _nativeVideoPath = null;
+    try {
+      await _videoChannel.invokeMethod('stop', {
+        'generation': generation ?? _playGeneration,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _pauseCurrentVideo({required bool hideForDialog}) async {
+    if (_useNativeVideo) {
+      if (!_nativeVideoActive) return;
+      try {
+        await _videoChannel.invokeMethod(
+          hideForDialog ? 'pauseForDialog' : 'pause',
+        );
+      } catch (_) {}
+    } else {
+      _controller?.pause();
+    }
+  }
+
+  Future<void> _resumeCurrentVideo({required bool fromDialog}) async {
+    if (_useNativeVideo) {
+      if (!_nativeVideoActive) return;
+      try {
+        if (fromDialog) {
+          await _videoChannel.invokeMethod('resumeFromDialog', {
+            'rotationTurns': _rotationTurns,
+          });
+        } else {
+          await _videoChannel.invokeMethod('resume');
+        }
+      } catch (_) {}
+    } else if (_controller != null && _controller!.value.isInitialized) {
+      _controller!.play();
+    }
+  }
+
+  Future<void> _setNativeRotation(int turns) async {
+    if (!_useNativeVideo) return;
+    try {
+      await _videoChannel.invokeMethod('setRotation', {
+        'rotationTurns': turns,
+      });
+    } catch (_) {}
   }
 
   @override
@@ -152,7 +236,7 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
     super.didChangeAppLifecycleState(state);
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
-      _controller?.pause();
+      _pauseCurrentVideo(hideForDialog: false);
       _imageTimer?.cancel();
     }
     if (state == AppLifecycleState.resumed) {
@@ -167,7 +251,13 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
       }
       if (!_startupReady || _agenciaId == null) return;
       // Solo reanudar lo local; no se consulta la API
-      if (_controller != null &&
+      if (_useNativeVideo) {
+        if (_nativeVideoActive && !_dialogOpen) {
+          _resumeCurrentVideo(fromDialog: false);
+        } else if (_playlist.isNotEmpty && !_dialogOpen) {
+          _playCurrent();
+        }
+      } else if (_controller != null &&
           _controller!.value.isInitialized &&
           !_controller!.value.isPlaying) {
         _controller!.play();
@@ -187,6 +277,7 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
     if (_initializing) return;
     _initializing = true;
     _startupReady = false;
+    await _stopNativeVideo();
     socket?.dispose();
     socket = null;
 
@@ -204,6 +295,9 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
       if (!mounted) return;
 
       _startupReady = true;
+      if (_playlist.isNotEmpty) {
+        _playCurrent();
+      }
       _initSocket();
     } finally {
       _initializing = false;
@@ -240,42 +334,60 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
       // permiso de superposicion es el respaldo que permite al servicio de boot
       // abrir la pantalla desde segundo plano en Android 11+.
       if (!overlayGranted && mounted) {
-        final configureOverlay =
-            await showDialog<bool>(
-              context: context,
-              barrierDismissible: false,
-              builder: (dialogContext) => AlertDialog(
-                title: const Text('Activar inicio automatico'),
-                content: const Text(
-                  'En la siguiente pantalla activa "Permitir mostrar sobre otras apps" '
-                  'para Santidad TV y luego vuelve con el boton Atras. Este permiso '
-                  'permite abrir la publicidad despues de reiniciar el televisor.',
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(dialogContext, false),
-                    child: const Text('Ahora no'),
+        _dialogOpen = true;
+        _imageTimer?.cancel();
+        await _pauseCurrentVideo(hideForDialog: true);
+        bool configureOverlay = false;
+        try {
+          if (mounted) {
+            configureOverlay =
+                await showDialog<bool>(
+                  context: context,
+                  barrierDismissible: false,
+                  builder: (dialogContext) => AlertDialog(
+                    title: const Text('Activar inicio automatico'),
+                    content: const Text(
+                      'En la siguiente pantalla activa "Permitir mostrar sobre otras apps" '
+                      'para Santidad TV y luego vuelve con el boton Atras. Este permiso '
+                      'permite abrir la publicidad despues de reiniciar el televisor.',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(dialogContext, false),
+                        child: const Text('Ahora no'),
+                      ),
+                      FilledButton(
+                        autofocus: true,
+                        onPressed: () => Navigator.pop(dialogContext, true),
+                        child: const Text('Configurar'),
+                      ),
+                    ],
                   ),
-                  FilledButton(
-                    autofocus: true,
-                    onPressed: () => Navigator.pop(dialogContext, true),
-                    child: const Text('Configurar'),
-                  ),
-                ],
-              ),
-            ) ??
-            false;
+                ) ??
+                false;
+          }
 
-        if (configureOverlay && mounted) {
-          setState(() => _status = 'Esperando permiso de inicio automatico...');
-          overlayGranted =
-              await _autoStartChannel
-                  .invokeMethod<bool>('requestOverlayPermission')
-                  .timeout(
-                    const Duration(seconds: 90),
-                    onTimeout: () => false,
-                  ) ??
-              false;
+          if (configureOverlay && mounted) {
+            setState(() => _status = 'Esperando permiso de inicio automatico...');
+            overlayGranted =
+                await _autoStartChannel
+                    .invokeMethod<bool>('requestOverlayPermission')
+                    .timeout(
+                      const Duration(seconds: 90),
+                      onTimeout: () => false,
+                    ) ??
+                false;
+          }
+        } finally {
+          _dialogOpen = false;
+          if (mounted) {
+            if (_nativeVideoActive ||
+                (_controller != null && _controller!.value.isInitialized)) {
+              await _resumeCurrentVideo(fromDialog: true);
+            } else if (_playlist.isNotEmpty) {
+              _playCurrent();
+            }
+          }
         }
       }
 
@@ -413,7 +525,6 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
         _currentIndex = 0;
         _isLoading = false;
       });
-      _playCurrent();
     } catch (e) {
       print('Error reading advertising cache: $e');
     }
@@ -423,7 +534,7 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
     if (!mounted) return false;
     _dialogOpen = true;
     _imageTimer?.cancel();
-    _controller?.pause();
+    await _pauseCurrentVideo(hideForDialog: true);
     setState(() => _status = 'Cargando sucursales...');
     try {
       final dio = Dio();
@@ -604,8 +715,9 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
     } finally {
       _dialogOpen = false;
       if (mounted) {
-        if (_controller != null && _controller!.value.isInitialized) {
-          _controller!.play();
+        if (_nativeVideoActive ||
+            (_controller != null && _controller!.value.isInitialized)) {
+          _resumeCurrentVideo(fromDialog: true);
         } else if (_playlist.isNotEmpty) {
           _playCurrent();
         }
@@ -733,7 +845,8 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
 
   void _clearAdvertising() {
     _imageTimer?.cancel();
-    _playGeneration++;
+    final generation = ++_playGeneration;
+    _stopNativeVideo(generation: generation);
     final previous = _controller;
     previous?.removeListener(_videoListener);
     _controller = null;
@@ -753,22 +866,26 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
     if (target != null) _currentIndex = target.index;
     if (_currentIndex >= _playlist.length) _currentIndex = 0;
     final ad = _playlist[_currentIndex];
-    final generation = ++_playGeneration;
-    final previous = _controller;
-    previous?.removeListener(_videoListener);
     _imageTimer?.cancel();
-    _controller = null;
     _lastPositionMs = -1;
     _seekRecoveries = 0;
     _lastProgressTick = _serverClock.tick;
     _slotEndsAt = target == null ? 0 : _serverClock.time! + target.remainingMs;
-    setState(() {
-      _localPath = ad['path'];
-      _mediaFailed = false;
-      _isLoading = false;
-      _status = 'Reproduciendo: ' + ad['name'].toString();
-    });
-    if (target != null || ad['type'] != 'video') {
+
+    final isVideo = ad['type'] == 'video';
+    final existing = _controller;
+    final reuseLoopingVideo =
+        isVideo &&
+        _playlist.length == 1 &&
+        !_mediaFailed &&
+        _localPath == ad['path'] &&
+        (_useNativeVideo
+            ? (_nativeVideoActive && _nativeVideoPath == ad['path'])
+            : (existing != null &&
+                  existing.value.isInitialized &&
+                  !existing.value.hasError));
+
+    if (target != null || !isVideo) {
       _imageTimer = Timer(
         Duration(
           milliseconds:
@@ -780,7 +897,73 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
         _nextItem,
       );
     }
-    _replacePlayer(ad, previous, generation);
+
+    if (reuseLoopingVideo) {
+      if (_useNativeVideo) {
+        _videoChannel.invokeMethod('setLooping', {'looping': true});
+        _videoChannel.invokeMethod('resume');
+      } else if (existing != null) {
+        if (!existing.value.isLooping) existing.setLooping(true);
+        if (!existing.value.isPlaying) existing.play();
+      }
+      if (_isLoading) setState(() => _isLoading = false);
+      return;
+    }
+
+    final generation = ++_playGeneration;
+    final previous = _controller;
+    previous?.removeListener(_videoListener);
+    _controller = null;
+    if (_useNativeVideo && !isVideo) {
+      _stopNativeVideo(generation: generation);
+    }
+    setState(() {
+      _localPath = ad['path'];
+      _mediaFailed = false;
+      _isLoading = false;
+      _status = 'Reproduciendo: ' + ad['name'].toString();
+    });
+    if (_useNativeVideo && isVideo) {
+      _startNativeVideo(ad, target, generation);
+    } else {
+      _replacePlayer(ad, previous, generation);
+    }
+  }
+
+  Future<void> _startNativeVideo(
+    Map<String, dynamic> ad,
+    AdPosition? target,
+    int generation,
+  ) async {
+    final path = ad['path']?.toString();
+    if (path == null || path.isEmpty) {
+      if (mounted && generation == _playGeneration) _showFallback();
+      return;
+    }
+    final seekMs =
+        (target != null &&
+            target.index == _currentIndex &&
+            target.offsetMs >= 3000 &&
+            target.remainingMs >= 3000)
+        ? target.offsetMs
+        : 0;
+    try {
+      _nativeVideoActive = true;
+      _nativeVideoPath = path;
+      await _videoChannel.invokeMethod('play', {
+        'path': path,
+        'generation': generation,
+        'rotationTurns': _rotationTurns,
+        'looping': _playlist.length == 1,
+        'seekMs': seekMs,
+        'autoPlay': !_dialogOpen && _foreground,
+      });
+    } catch (e) {
+      print('Native video playback failed: $e');
+      _nativeVideoActive = false;
+      _nativeVideoPath = null;
+      if (mounted && generation == _playGeneration) _showFallback();
+    }
   }
 
   Future<void> _replacePlayer(
@@ -799,12 +982,19 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
     try {
       await controller.initialize().timeout(const Duration(seconds: 20));
       if (!mounted || generation != _playGeneration) return;
+      await controller.setLooping(_playlist.length == 1);
       await controller.setVolume(
         1,
       ); // Android's media volume remains under remote-control control.
       final target = _target;
-      if (target != null && target.index == _currentIndex)
+      // Solo saltar si entramos a mitad de un video ya iniciado (> 2.5s);
+      // al iniciar un turno normal (0s) arrancar directo desde el keyframe 0.
+      if (target != null &&
+          target.index == _currentIndex &&
+          target.offsetMs >= 2500 &&
+          target.remainingMs >= 1500) {
         await controller.seekTo(Duration(milliseconds: target.offsetMs));
+      }
       controller.addListener(_videoListener);
       setState(() {});
       if (!_dialogOpen && _foreground) await controller.play();
@@ -819,12 +1009,28 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
     final target = _target;
     if (target != null &&
         target.index == _currentIndex &&
-        _serverClock.time! < _slotEndsAt - 100) {
+        _serverClock.time! < _slotEndsAt - 2500) {
       _showFallback();
       return;
     }
     _currentIndex = target?.index ?? ((_currentIndex + 1) % _playlist.length);
     _playCurrent();
+  }
+
+  void _handleVideoCompleted() {
+    final target = _target;
+    if (target != null &&
+        target.index == _currentIndex &&
+        _serverClock.time != null) {
+      final earlyMs = _slotEndsAt - _serverClock.time!;
+      if (earlyMs > 2500) {
+        _showFallback();
+      } else if (earlyMs <= 0) {
+        _nextItem();
+      }
+      return;
+    }
+    _nextItem();
   }
 
   void _videoListener() {
@@ -835,14 +1041,16 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
       return;
     }
     if (value.duration > Duration.zero &&
-        value.position >= value.duration &&
-        !value.isPlaying)
-      _nextItem();
+        (value.isCompleted || value.position >= value.duration) &&
+        !value.isPlaying) {
+      _handleVideoCompleted();
+    }
   }
 
   void _showFallback() {
     if (!mounted || _mediaFailed) return;
-    _playGeneration++;
+    final generation = ++_playGeneration;
+    _stopNativeVideo(generation: generation);
     final previous = _controller;
     previous?.removeListener(_videoListener);
     _controller = null;
@@ -873,18 +1081,80 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
       _playCurrent();
       return;
     }
+    if (_useNativeVideo) {
+      if (_nativeVideoActive && !_mediaFailed) {
+        _syncNativeVideo(target);
+      }
+      return;
+    }
     final controller = _controller;
     if (controller == null || _mediaFailed) return;
     final value = controller.value;
     if (value.position.inMilliseconds != _lastPositionMs) {
       _lastPositionMs = value.position.inMilliseconds;
       _lastProgressTick = _serverClock.tick;
-    } else if (_serverClock.tick - _lastProgressTick > 15000) {
+    } else if (!value.isCompleted &&
+        _serverClock.tick - _lastProgressTick > 15000) {
       _showFallback();
       return;
     }
     if (!value.isInitialized || _aligning || target == null) return;
     _alignVideo(controller, target);
+  }
+
+  Future<void> _syncNativeVideo(AdPosition? target) async {
+    if (_aligning || !_nativeVideoActive || _mediaFailed) return;
+    _aligning = true;
+    final generation = _playGeneration;
+    try {
+      final state = await _videoChannel.invokeMapMethod<String, dynamic>(
+        'getState',
+      );
+      if (!mounted ||
+          generation != _playGeneration ||
+          !_nativeVideoActive ||
+          _dialogOpen ||
+          !_foreground ||
+          state == null) {
+        return;
+      }
+      if ((state['generation'] as num?)?.toInt() != generation) return;
+      final playing = state['playing'] == true;
+      final completed = state['completed'] == true;
+      final hasFirstFrame = state['hasFirstFrame'] == true;
+      final positionMs = (state['positionMs'] as num?)?.toInt() ?? 0;
+      final durationMs = (state['durationMs'] as num?)?.toInt() ?? 0;
+
+      if (hasFirstFrame && positionMs != _lastPositionMs) {
+        _lastPositionMs = positionMs;
+        _lastProgressTick = _serverClock.tick;
+      } else if (!completed && _serverClock.tick - _lastProgressTick > 15000) {
+        print(
+          '⚠️ Native video stall (>15s) hasFirstFrame=$hasFirstFrame pos=$positionMs',
+        );
+        _showFallback();
+        return;
+      }
+
+      if (target != null && durationMs > 0 && target.remainingMs > 3000) {
+        final desiredMs = target.offsetMs.clamp(0, durationMs - 200);
+        final drift = desiredMs - positionMs;
+        if (drift.abs() > 12000) {
+          if (++_seekRecoveries > 3) {
+            _showFallback();
+            return;
+          }
+          await _videoChannel.invokeMethod('seekTo', {'positionMs': desiredMs});
+        }
+      }
+
+      if (!playing && !completed) {
+        await _videoChannel.invokeMethod('resume');
+      }
+    } catch (_) {
+    } finally {
+      _aligning = false;
+    }
   }
 
   Future<void> _alignVideo(
@@ -893,22 +1163,26 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
   ) async {
     _aligning = true;
     try {
-      final drift = target.offsetMs - controller.value.position.inMilliseconds;
-      if (drift.abs() > 2000) {
-        if (++_seekRecoveries > 2) {
-          _showFallback();
-          return;
+      final durationMs = controller.value.duration.inMilliseconds;
+      if (durationMs > 0 && target.remainingMs > 2000) {
+        final desiredMs = target.offsetMs.clamp(0, durationMs - 200);
+        final drift = desiredMs - controller.value.position.inMilliseconds;
+        // Mantener siempre velocidad nativa 1.0x (sin setPlaybackSpeed 0.96/1.04)
+        // para no activar re-muestreo de audio por CPU ni romper el VSYNC de 30 fps.
+        // Solo corregir con seek si hubo una pausa/desfase mayor a 5 segundos.
+        if (drift.abs() > 5000) {
+          if (++_seekRecoveries > 3) {
+            _showFallback();
+            return;
+          }
+          await controller.seekTo(Duration(milliseconds: desiredMs));
         }
-        await controller.seekTo(Duration(milliseconds: target.offsetMs));
       }
-      final speed = drift.abs() < 200
-          ? 1.0
-          : drift > 0
-          ? 1.04
-          : 0.96;
-      if (controller.value.playbackSpeed != speed)
-        await controller.setPlaybackSpeed(speed);
+      if (controller.value.playbackSpeed != 1.0) {
+        await controller.setPlaybackSpeed(1.0);
+      }
       if (!controller.value.isPlaying &&
+          !controller.value.isCompleted &&
           !_dialogOpen &&
           _foreground &&
           identical(controller, _controller))
@@ -956,7 +1230,7 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
   void _showSecretSettingsMenu() {
     _dialogOpen = true;
     _imageTimer?.cancel();
-    _controller?.pause();
+    _pauseCurrentVideo(hideForDialog: true);
 
     int tempRotation = _rotationTurns;
 
@@ -1081,6 +1355,7 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
                               setState(() {
                                 _rotationTurns = tempRotation;
                               });
+                              _setNativeRotation(tempRotation);
                               SharedPreferences.getInstance().then(
                                 (p) => p.setInt('rotation_turns', tempRotation),
                               );
@@ -1099,6 +1374,7 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
                                 setState(() {
                                   _rotationTurns = tempRotation;
                                 });
+                                _setNativeRotation(tempRotation);
                                 SharedPreferences.getInstance().then(
                                   (p) =>
                                       p.setInt('rotation_turns', tempRotation),
@@ -1247,7 +1523,14 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
       },
     ).whenComplete(() {
       _dialogOpen = false;
-      if (_controller != null && _controller!.value.isInitialized) {
+      if (_useNativeVideo) {
+        if (_nativeVideoActive) {
+          _resumeCurrentVideo(fromDialog: true);
+          _syncPlayback();
+        } else if (_playlist.isNotEmpty) {
+          _playCurrent();
+        }
+      } else if (_controller != null && _controller!.value.isInitialized) {
         _controller!.play();
       } else if (_playlist.isNotEmpty) {
         _playCurrent();
@@ -1255,10 +1538,19 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
     });
   }
 
-  Widget _fallbackImage() =>
-      Image.asset('image/publi.png', fit: BoxFit.contain, cacheWidth: 1080);
+  Widget _fallbackImage() => ColoredBox(
+    color: Colors.white,
+    child: Image.asset(
+      'image/fondologo.png',
+      fit: BoxFit.contain,
+      cacheWidth: 1080,
+    ),
+  );
 
   Widget _buildMedia() {
+    if (_useNativeVideo && _nativeVideoActive && !_mediaFailed) {
+      return _fallbackImage();
+    }
     final controller = _controller;
     if (!_mediaFailed && controller != null && controller.value.isInitialized) {
       return SizedBox.expand(
@@ -1304,41 +1596,28 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
           backgroundColor: Colors.black,
           body: Stack(
             children: [
-              // Visor multimedia rotado con proporción original y sin recortes
-              RotatedBox(
-                quarterTurns: _rotationTurns,
-                child: SizedBox.expand(
-                  child: AnimatedSwitcher(
-                    duration: Duration.zero,
-                    switchInCurve: Curves.easeInOutCubic,
-                    switchOutCurve: Curves.easeInOutCubic,
-                    transitionBuilder:
-                        (Widget child, Animation<double> animation) {
-                          final fadeAnimation = CurvedAnimation(
-                            parent: animation,
-                            curve: Curves.easeInOutCubic,
-                          );
-                          final scaleAnimation = Tween<double>(
-                            begin: 0.96,
-                            end: 1.0,
-                          ).animate(fadeAnimation);
-                          return FadeTransition(
-                            opacity: fadeAnimation,
-                            child: ScaleTransition(
-                              scale: scaleAnimation,
-                              child: child,
-                            ),
-                          );
-                        },
-                    child: Container(
-                      key: ValueKey<String>(
-                        _localPath ?? 'empty_$_currentIndex',
+              // Visor multimedia aislado + reloj discreto abajo a la izquierda
+              RepaintBoundary(
+                child: RotatedBox(
+                  quarterTurns: _rotationTurns,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ColoredBox(
+                        color: Colors.black,
+                        child: SizedBox.expand(
+                          key: ValueKey<String>(
+                            _localPath ?? 'empty_$_currentIndex',
+                          ),
+                          child: _buildMedia(),
+                        ),
                       ),
-                      color: Colors.black,
-                      width: double.infinity,
-                      height: double.infinity,
-                      child: _buildMedia(),
-                    ),
+                      const Positioned(
+                        left: 14,
+                        bottom: 14,
+                        child: _ClockBadge(),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -1359,7 +1638,7 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
                     ),
                   ),
                 ),
-              if (!_isLoading)
+              if (!_isLoading && (_mediaFailed || _playlist.isEmpty))
                 Positioned(
                   bottom: 10,
                   right: 10,
@@ -1383,6 +1662,10 @@ class _PublicidadPlayerState extends State<PublicidadPlayer>
     _bootstrapRetry?.cancel();
     _clockRetry?.cancel();
     _playGeneration++;
+    if (_useNativeVideo) {
+      _videoChannel.setMethodCallHandler(null);
+      _stopNativeVideo(generation: _playGeneration);
+    }
     WidgetsBinding.instance.removeObserver(this);
     socket?.dispose();
     _controller?.removeListener(_videoListener);
@@ -1662,6 +1945,69 @@ class _CompactMenuItem extends StatelessWidget {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+class _ClockBadge extends StatefulWidget {
+  const _ClockBadge();
+
+  @override
+  State<_ClockBadge> createState() => _ClockBadgeState();
+}
+
+class _ClockBadgeState extends State<_ClockBadge> {
+  late String _timeText;
+  Timer? _timer;
+
+  static String _formatNow() {
+    final now = DateTime.now();
+    final h = now.hour.toString().padLeft(2, '0');
+    final m = now.minute.toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _timeText = _formatNow();
+    _timer = Timer.periodic(const Duration(seconds: 5), (_) {
+      final next = _formatNow();
+      if (next != _timeText && mounted) {
+        setState(() => _timeText = next);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: const Color(0x99000000),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: const Color(0x33FFFFFF), width: 1),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Text(
+            _timeText,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              fontFamily: 'monospace',
+              height: 1.1,
+            ),
+          ),
+        ),
       ),
     );
   }

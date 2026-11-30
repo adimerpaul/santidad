@@ -14,14 +14,33 @@
           <div v-for="item in counters" :key="item.label"><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div>
         </dl>
         <q-toggle v-model="settings.enabled" label="Usar IA en las respuestas automáticas" :disable="busy" />
-        <div class="text-caption">La preferencia se guarda para una futura activación. Actualmente Cloudflare se usa desde Probar conexión.</div>
+        <q-toggle v-model="settings.contingency" label="Usar bot tradicional por contingencia" :disable="busy" />
         <q-select v-model="settings.model" :options="metrics.models" label="Modelo" outlined dense :disable="busy" />
+        <q-select v-model="settings.fallback_model" :options="metrics.models" label="Modelo de respaldo opcional"
+                  clearable outlined dense class="q-mt-sm" :disable="busy" />
         <q-input v-model.number="settings.limit" type="number" min="0" max="1000000" label="Presupuesto diario de neuronas"
                  outlined dense class="q-mt-sm" :disable="busy" />
         <div class="row q-gutter-sm q-mt-sm">
           <q-btn unelevated color="teal-8" no-caps label="Guardar ajustes" :disable="busy" @click="save" />
           <q-btn outline color="teal-8" no-caps label="Probar conexión" :disable="busy" @click="probe" />
+          <q-btn flat color="teal-9" icon="medication" no-caps label="Catálogo del Bot" :disable="busy" @click="emit('open-catalog')" />
         </div>
+        <SupportAiSimulator :api="api" />
+        <div v-if="pendingEvents" class="text-caption q-mt-sm">
+          Hay {{ pendingEvents }} eventos pendientes conocidos. Usa Actualizar métricas para revisar su estado.
+        </div>
+        <q-btn flat no-caps color="teal-8" label="Actualizar métricas" :disable="busy" @click="request(loadMetrics)" />
+        <q-list v-if="metrics.recent_events?.length" separator class="q-mt-sm">
+          <q-item v-for="event in metrics.recent_events" :key="event.id">
+            <q-item-section>
+              <q-item-label>{{ event.state }} · {{ event.error || 'Pendiente de revisión' }}</q-item-label>
+              <q-item-label caption>{{ event.updated_at }}</q-item-label>
+            </q-item-section>
+            <q-item-section side v-if="['unknown', 'pending', 'accepted', 'processing'].includes(event.state)">
+              <q-btn flat no-caps label="Usar respaldo local" :disable="busy" @click="recover(event.id)" />
+            </q-item-section>
+          </q-item>
+        </q-list>
       </q-card-section>
     </q-card>
   </q-dialog>
@@ -29,16 +48,20 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import SupportAiSimulator from './SupportAiSimulator.vue'
 
 const props = defineProps({ modelValue: Boolean, api: { type: Function, required: true } })
-const emit = defineEmits(['update:modelValue'])
+const emit = defineEmits(['update:modelValue', 'open-catalog'])
 const metrics = ref(null)
 const settings = ref({})
 const busy = ref(false)
 const error = ref('')
 const status = ref('')
+const pendingEvents = computed(() => Object.entries(metrics.value?.events || {})
+  .filter(([state]) => ['pending', 'accepted', 'unknown', 'processing', 'sending'].includes(state))
+  .reduce((total, [, count]) => total + Number(count), 0))
 const availability = computed(() => !metrics.value.configured ? 'Cloudflare pendiente de configuración'
-  : (metrics.value.circuit_open ? 'Prueba de conexión temporalmente en pausa' : 'Cloudflare configurado'))
+  : (metrics.value.circuit_open ? 'Respaldo local activo' : (metrics.value.enabled ? 'Cloudflare habilitado' : 'IA en pausa')))
 const counters = computed(() => {
   const m = metrics.value
   return [
@@ -48,7 +71,11 @@ const counters = computed(() => {
     { label: 'Latencia media', value: `${m.requests ? Math.round(m.latency_ms / m.requests) : 0} ms` },
     { label: 'Respuestas con IA', value: m.success }, { label: 'Errores e inválidas', value: m.errors + m.invalid },
     { label: 'Respaldo local', value: m.fallback }, { label: 'Derivaciones de IA', value: m.human },
-    { label: 'Herramientas', value: m.tools }, { label: 'Aclaraciones de IA', value: m.unresolved }
+    { label: 'Herramientas', value: m.tools }, { label: 'Aclaraciones de IA', value: m.unresolved },
+    { label: 'Eventos completados', value: m.events?.completed || 0 },
+    { label: 'Eventos fallidos', value: m.events?.failed || 0 },
+    { label: 'Consultas de productos', value: m.products || 0 },
+    { label: 'Consultas de horarios', value: m.hours || 0 }
   ]
 })
 
@@ -92,6 +119,14 @@ function probe () {
     const { data } = await props.api.post('support/ai/connection')
     await loadMetrics()
     status.value = data.available ? 'Cloudflare respondió.' : 'Cloudflare no está disponible o alcanzó el límite.'
+  })
+}
+
+function recover (id) {
+  request(async () => {
+    await props.api.post(`support/ai/events/${id}/recover`)
+    await loadMetrics()
+    status.value = 'Evento revisado por el bot local.'
   })
 }
 

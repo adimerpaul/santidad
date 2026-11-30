@@ -34,8 +34,24 @@ class WhatsAppProductCatalog
         if (Schema::hasTable('categories') && Schema::hasColumn('products', 'category_id')) {
             $query->leftJoin('categories', 'categories.id', '=', 'products.category_id')->addSelect('categories.name as catalog_category');
         }
-        foreach ($query->cursor() as $candidate) {
+        $needles = array_slice(array_values(array_filter($terms, fn ($word) => strlen($word) >= 4 && !ctype_digit($word))), 0, 4);
+        $query->where(function ($query) use ($needles) {
+            foreach ($needles as $word) {
+                $prefix = substr($word, 0, 3);
+                foreach (['products.nombre', 'products.marca', 'products.nombreComun'] as $column) {
+                    $query->orWhere($column, 'like', '%' . $prefix . '%');
+                }
+                if (Schema::hasTable('categories') && Schema::hasColumn('products', 'category_id')) {
+                    $query->orWhere('categories.name', 'like', '%' . $prefix . '%');
+                }
+            }
+        });
+        $normalizedQuery = $this->normalizePresentation($text);
+        foreach ($query->orderBy('products.id')->limit(100)->get() as $candidate) {
             $candidateText = $this->normalizePresentation("$candidate->nombre $candidate->marca $candidate->nombreComun $candidate->catalog_category");
+            if (!$this->matchesRequestedFormText($normalizedQuery, $candidateText)) {
+                continue;
+            }
             $words = preg_split('/[^a-z0-9]+/', $candidateText);
             $score = 0;
             $strong = false;
@@ -50,7 +66,7 @@ class WhatsAppProductCatalog
                         continue 2;
                     }
                     $score += 4;
-                } elseif (strlen($term) >= 5 && array_filter($words, fn ($word) => levenshtein($term, $word) === 1)) {
+                } elseif (strlen($term) >= 5 && array_filter($words, fn ($word) => $this->isTypoMatch($term, $word))) {
                     $score += 3;
                     $strong = true;
                 }
@@ -61,7 +77,10 @@ class WhatsAppProductCatalog
         }
         arsort($scores);
 
-        return collect(array_slice(array_keys($scores), 0, 15))->map(fn ($id) => $this->find($id))->filter()->take(6)->values();
+        $ids = array_slice(array_keys($scores), 0, 15);
+        $products = $this->policy->candidates()->whereIn('id', $ids)->get()->keyBy('id');
+        return collect($ids)->map(fn ($id) => $products->get($id))->filter(fn ($product) => $product && $this->policy->allows($product))
+            ->take(6)->values();
     }
 
     public function isReference(string $text): bool
@@ -69,15 +88,172 @@ class WhatsAppProductCatalog
         return $this->terms($text) === [];
     }
 
+    public function searchTerms(string $text): array
+    {
+        return $this->terms($text);
+    }
+
+    public function matchesRequestedFormAndGroup(string $customerText, Product $candidate): bool
+    {
+        $query = $this->normalizePresentation($customerText);
+        $candidateText = $this->normalizePresentation("$candidate->nombre $candidate->marca $candidate->nombreComun");
+
+        return $this->matchesRequestedFormText($query, $candidateText);
+    }
+
+    public function filterByRequestedForm(Collection $products, string $customerText): Collection
+    {
+        return $products->filter(fn (Product $p) => $this->matchesRequestedFormAndGroup($customerText, $p))->values();
+    }
+
+    private function matchesRequestedFormText(string $query, string $candidateText): bool
+    {
+        $rules = [
+            '/\b(jarabes?|jbe)\b/' => '/\b(jarabes?|jbe|jar|suspension|susp|liq\w*|solucion\s+oral)\b/',
+            '/\b(gotas?|gts|gotero)\b/' => '/\b(gotas?|gts|gotero|oftalm\w*|otic\w*)\b/',
+            '/\b(sobres?|sachet|granulado)\b/' => '/\b(sobres?|sob|sachet|granul\w*|polvo)\b/',
+            '/\b(suspension|susp)\b/' => '/\b(suspension|susp|jarabes?|jbe)\b/',
+            '/\b(ampollas?|inyectables?|vial)\b/' => '/\b(amp\w*|iny\w*|vial|jeringa)\b/',
+            '/\b(cremas?)\b/' => '/\b(crem\w*|topic\w*|derm\w*)\b/',
+            '/\b(pomadas?|unguentos?)\b/' => '/\b(pomad\w*|pom|unguent\w*|ung)\b/',
+            '/\b(gel)\b/' => '/\b(gel)\b/',
+            '/\b(spray|atomizador)\b/' => '/\b(spray|atomiz\w*|nasal|neb\w*)\b/',
+            '/\b(supositorios?|ovulos?)\b/' => '/\b(supos\w*|ovul\w*)\b/',
+            '/\b(infantil|pediatric[oa]s?|bebes?|ninos?|kids|junior)\b/' => '/\b(infantil|inf|pediatr\w*|ped|bebes?|ninos?|kids|jr|junior)\b/',
+        ];
+        foreach ($rules as $askedPattern => $requiredCandidatePattern) {
+            if (preg_match($askedPattern, $query) && !preg_match($requiredCandidatePattern, $candidateText)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public function relatedPresentations(Product $rejected, array $excludeIds = []): Collection
+    {
+        $genericTokens = ['trat', 'comp', 'comprimidos', 'caps', 'capsulas', 'tabletas', 'jarabe', 'gotas', 'crema', 'sobres', 'noche', 'adulto', 'infantil', 'forte', 'plus'];
+        $nameWords = array_values(array_filter(
+            preg_split('/[^a-z0-9]+/', $this->normalizePresentation((string) $rejected->nombre)),
+            fn ($w) => strlen($w) >= 4 && !ctype_digit($w) && !preg_match('/^\d+(?:ml|mg|g)$/', $w) && !in_array($w, $genericTokens, true)
+        ));
+        if (!$nameWords) {
+            return collect();
+        }
+        $rootWord = $nameWords[0];
+        $exclude = array_unique(array_merge([(int) $rejected->id], array_map('intval', $excludeIds)));
+
+        return $this->search($rootWord)
+            ->reject(fn (Product $p) => in_array((int) $p->id, $exclude, true))
+            ->filter(function (Product $p) use ($rootWord) {
+                $candWords = preg_split('/[^a-z0-9]+/', $this->normalizePresentation((string) $p->nombre));
+                return in_array($rootWord, $candWords, true);
+            })
+            ->take(6)
+            ->values();
+    }
+
+    public function alternatives(Product $reference, ?Agencia $branch, bool $smaller): Collection
+    {
+        $name = preg_replace('/\b\d+\s*(?:ml|g|gr|mg)\b/i', '', $reference->nombre);
+        $family = $this->language->normalize($name);
+        $matches = $this->search($name)->where('id', '!=', $reference->id)->filter(function ($product) use ($family) {
+            $base = preg_replace('/\b\d+\s*(?:ml|g|gr|mg)\b/i', '', $product->nombre);
+            return $this->language->normalize($base) === $family;
+        });
+        if ($smaller) {
+            if (!preg_match('/\b(\d+)\s*(ml|g|gr|mg)\b/i', $reference->nombre, $size)) {
+                return collect();
+            }
+            return $matches->filter(fn ($product) => preg_match('/\b(\d+)\s*' . preg_quote($size[2], '/') . '\b/i', $product->nombre, $other)
+                && (int) $other[1] < (int) $size[1])->values();
+        }
+        $referencePrice = $branch ? $this->priceValue($reference, $branch) : null;
+        return $referencePrice === null ? collect() : $matches->filter(function ($product) use ($branch, $referencePrice) {
+            $price = $this->priceValue($product, $branch);
+            return $price !== null && $price < $referencePrice;
+        })->values();
+    }
+
     private function terms(string $text): array
     {
         $text = $this->normalizePresentation(mb_substr($text, 0, 240));
         $text = preg_replace('/\bshampu\b/', 'shampoo', $text);
         $text = preg_replace('/\b(?:bloqueador|protector) solar\b/', 'solar', $text);
-        $text = preg_replace('/\b(promociones?|ofertas?|descuentos?|categoria|marca)\b/', '', $text);
-        $terms = preg_split('/[^a-z0-9]+/', preg_replace('/\b(por|ahi|favor|tienen?|hay|que|cual(?:es)?|cuanto|cuesta|precio|del?|con|para|quedan?|quiero|busco|producto|disponibilidad|stock|en|los?|las?|una?|si|suc|agencias?|sucur[sz]al(?:es)?|otra|otro|esa|ese|pedir|pedido|hacer|comprar|compra|vale|sale|costo|disponible|buenas)\b/', ' ', $text));
+        $text = preg_replace('/\b(promoci(?:on|ones)?|promos?|ofertas?|descuentos?|rebajas?|categoria|marca)\b/', '', $text);
+        $terms = preg_split('/[^a-z0-9]+/', preg_replace('/\b(hola|ola|buenas?|buenos?|buen|dias?|tardes?|noches?|gracias|porfa|porfavor|disculp[ae]n?|perdon|senorita|senor|joven|amig[oa]s?|estimad[oa]s?|doctora?|farmaceutic[oa]|ustedes|me|te|se|le|nos|confirmas?|confirma(?:r)?|podrias?|puedes?|pueden|saber|decirme|dime|consulta(?:r)?|averigua(?:r)?|pregunta(?:r)?|pregunte|preguntaba|consulte|mencione|dije|dijiste|estabamos|viendo|buscando|anterior|anteriormente|antes|hace|rato|momento|tambien|entonces|ademas|igual|oye|oiga|mira|mire|che|pues|por|ahi|aqui|aca|alla|favor|tiene[ns]?|hay|venden?|manejan?|trabajan?|cuentan|que|cual(?:es)?|cuanto|cuento|cuesta[ns]?|precio|precios|valor|del?|con|para|quedan?|quiero|quisiera|busco|necesito|producto|productos|medicamento|medicamentos|remedio|remedios|farmaco|farmacos|articulo|articulos|cosa|cosas|algo|disponibilidad|stock|en|los?|las?|una?|un|algun[oa]?s?|si|no|esta|estan|suc|agencias?|sucur[sz]al(?:es)?|farmacia|santidad|divina|oruro|otra|otro|esa|ese|este|mism[oa]|pedir|pedido|hacer|comprar|compra|vale[ns]?|salen?|costo|disponible[s]?|exacto|correcto|claro|dale|listo|ok|okay)\b/', ' ', $text));
 
         return array_slice(array_values(array_unique(array_filter($terms, fn ($word) => strlen($word) >= 3 || ctype_digit($word)))), 0, 12);
+    }
+
+    public function hasRestrictedMatch(string $text, bool $strictOnly = false): bool
+    {
+        $allTerms = $this->terms($text);
+        $needles = array_slice(array_values(array_filter($allTerms, fn ($word) => strlen($word) >= 4 && !ctype_digit($word))), 0, 4);
+        if (!$needles || !Schema::hasTable('products')) {
+            return false;
+        }
+        $hasAuthorizedMatch = $this->search($text)->isNotEmpty();
+
+        $candidates = Product::query()
+            ->where(function ($query) use ($needles) {
+                foreach ($needles as $word) {
+                    $prefix = substr($word, 0, 4);
+                    foreach (['nombre', 'marca', 'nombreComun'] as $column) {
+                        $query->orWhere($column, 'like', '%' . $prefix . '%');
+                    }
+                }
+            })
+            ->limit(40)
+            ->get();
+
+        foreach ($candidates as $candidate) {
+            if ($this->policy->allows($candidate)) {
+                continue;
+            }
+            // When an authorized product already matches or strictOnly is set, ignore unreviewed 'pending' products;
+            // only flag genuinely controlled/prescription/restricted items.
+            $strictlyRestricted = in_array($candidate->whatsapp_classification, ['controlled', 'prescription'], true)
+                || $this->policy->isRestricted($candidate, true);
+            if (($hasAuthorizedMatch || $strictOnly) && !$strictlyRestricted) {
+                continue;
+            }
+            $candidateWords = preg_split('/[^a-z0-9]+/', $this->normalizePresentation("$candidate->nombre $candidate->marca $candidate->nombreComun"));
+            $matched = 0;
+            foreach ($allTerms as $term) {
+                if (in_array($term, $candidateWords, true)
+                    || (strlen($term) >= 5 && array_filter($candidateWords, fn ($w) => $this->isTypoMatch($term, $w)))) {
+                    $matched++;
+                }
+            }
+            if ($matched > 0 && $matched >= min(2, count($allTerms))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isTypoMatch(string $term, string $word): bool
+    {
+        $dist = levenshtein($term, $word);
+        if ($dist === 1) {
+            return true;
+        }
+        if ($dist === 2 && strlen($term) >= 8 && strlen($word) >= 8 && substr($term, 0, 3) === substr($word, 0, 3)) {
+            return true;
+        }
+        $len = strlen($term);
+        if ($len === strlen($word) && $len >= 5) {
+            for ($i = 0; $i < $len - 1; $i++) {
+                if ($term[$i] !== $word[$i]) {
+                    $swapped = substr($term, 0, $i) . $term[$i + 1] . $term[$i] . substr($term, $i + 2);
+                    return $swapped === $word;
+                }
+            }
+        }
+
+        return false;
     }
 
     private function normalizePresentation(string $text): string
@@ -110,8 +286,49 @@ class WhatsAppProductCatalog
         if (config('services.whatsapp_webhook.catalog_price_channel') !== 'physical' || !is_numeric($product->precio) || $product->precio <= 0) {
             return null;
         }
+        try {
+            $price = $this->pricing->resolve($product, 'physical', $branch->id)['precio_venta'];
+            return is_numeric($price) && $price > 0 ? (float) $price : null;
+        } catch (\Illuminate\Database\QueryException) {
+            return round((float) $product->precio, 2);
+        }
+    }
 
-        $price = $this->pricing->resolve($product, 'physical', $branch->id)['precio_venta'];
-        return is_numeric($price) && $price > 0 ? (float) $price : null;
+    public function promotion(Product $product, Agencia $branch): ?string
+    {
+        if ($this->priceValue($product, $branch) === null) {
+            return null;
+        }
+        try {
+            $details = $this->pricing->resolve($product, 'physical', $branch->id);
+            return !empty($details['promocion_nombre']) ? mb_substr($details['promocion_nombre'], 0, 120) : null;
+        } catch (\Illuminate\Database\QueryException) {
+            return null;
+        }
+    }
+
+    public function imageFilename(Product $product): ?string
+    {
+        $img = trim((string) ($product->imagen ?? ''));
+        if ($img === '' || strcasecmp($img, 'productDefault.jpg') === 0) {
+            return null;
+        }
+
+        return $img;
+    }
+
+    public function imageUrl(Product $product): ?string
+    {
+        $img = $this->imageFilename($product);
+        if ($img === null) {
+            return null;
+        }
+        if (preg_match('#^https?://#i', $img)) {
+            return $img;
+        }
+
+        return is_file(public_path('images/' . $img))
+            ? asset('images/' . rawurlencode($img))
+            : null;
     }
 }

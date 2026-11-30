@@ -34,14 +34,48 @@ async function main () {
       const request = route.request()
       const pathname = new URL(request.url()).pathname
       const method = request.method()
+      if (pathname.endsWith('/support/ai/preview') && method === 'POST') {
+        assert.equal(request.postDataJSON().question, 'Horario de Central')
+        return route.fulfill({
+          json: {
+            replies: [{ text: 'Central abre a las 08:00.' }],
+            engine: 'ai',
+            ai_written: true,
+            latency_ms: 123,
+            verified_facts: { horario: 'Central abre a las 08:00.' },
+            intents: ['horario'],
+            resolved_intents: ['horario'],
+            tools: ['consultar_santidad'],
+            usage: [{ prompt_tokens: 12, completion_tokens: 4, neurons: 2, latency_ms: 90 }],
+            handoff: false
+          }
+        })
+      }
+      if (pathname.includes('/support/ai/preview/') && method === 'DELETE') return route.fulfill({ status: 204 })
       if (pathname.endsWith('/support/ai/connection')) return route.fulfill({ json: { available: true } })
       if (pathname.endsWith('/support/ai')) {
-        return route.fulfill({ json: {
-          configured: true, enabled: false, circuit_open: false, models: ['@cf/ibm-granite/granite-4.0-h-micro'],
-          settings: { enabled: false, model: '@cf/ibm-granite/granite-4.0-h-micro', limit: 10000 },
-          requests: 0, prompt_tokens: 0, completion_tokens: 0, neurons: 0, budget: 0, latency_ms: 0,
-          success: 0, errors: 0, invalid: 0, fallback: 0, human: 0, tools: 0, unresolved: 0
-        } })
+        return route.fulfill({
+          json: {
+            configured: true,
+            enabled: false,
+            circuit_open: false,
+            models: ['@cf/ibm-granite/granite-4.0-h-micro'],
+            settings: { enabled: false, contingency: false, fallback_model: '', model: '@cf/ibm-granite/granite-4.0-h-micro', limit: 10000 },
+            requests: 0,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            neurons: 0,
+            budget: 0,
+            latency_ms: 0,
+            success: 0,
+            errors: 0,
+            invalid: 0,
+            fallback: 0,
+            human: 0,
+            tools: 0,
+            unresolved: 0
+          }
+        })
       }
       if (pathname.endsWith('/realtime-ticket')) return route.fulfill({ json: { ticket: 'demo-ticket' } })
       if (pathname.endsWith('/branches')) return route.fulfill({ json: [] })
@@ -88,12 +122,18 @@ async function main () {
       await route.fulfill({ status: 404, json: {} })
     })
     await page.goto(`${base}/tests/fixtures/customer-support.html`)
-    await page.getByText('La bandeja se actualiza al llegar mensajes.', { exact: true }).waitFor()
+    await page.getByText('En vivo', { exact: true }).waitFor()
+    // Operador de sucursal NO ve las herramientas exclusivas del administrador
+    assert.equal(await page.getByRole('button', { name: 'Catálogo del Bot', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Control de IA', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Probar demostración', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Nuevo caso', exact: true }).count(), 0)
     await page.getByText('Ir a otra página', { exact: true }).click()
     await page.getByRole('heading', { name: 'Otra página' }).waitFor()
     await page.getByText('Abrir Atención al cliente', { exact: true }).click()
-    await page.getByText('La bandeja se actualiza al llegar mensajes.', { exact: true }).waitFor()
+    await page.getByText('En vivo', { exact: true }).waitFor()
     assert.equal(await page.locator('.conversation-item').count(), 0)
+    await page.evaluate(() => window.fixtureSignInAsAdmin())
     await page.getByRole('button', { name: 'Probar demostración', exact: true }).click()
     assert.equal(await page.locator('.conversation-item').count(), 3)
     await page.locator('.conversation-item').filter({ hasText: 'Ana' }).click()
@@ -208,11 +248,19 @@ async function main () {
     await page.getByText('Abrir Atención al cliente', { exact: true }).click()
     await page.getByRole('button', { name: 'Control de IA', exact: true }).click()
     const aiPanel = page.getByRole('dialog').filter({ hasText: 'Inteligencia artificial de WhatsApp' })
-    await aiPanel.getByText('Cloudflare configurado', { exact: true }).waitFor()
+    await aiPanel.getByText('IA en pausa', { exact: true }).waitFor()
     assert.equal(await aiPanel.getByText('Ejemplos supervisados', { exact: true }).count(), 0)
     assert.equal(await aiPanel.getByRole('button', { name: 'Probar respuesta' }).count(), 0)
     await aiPanel.getByRole('button', { name: 'Probar conexión' }).click()
     await aiPanel.getByText('Cloudflare respondió.', { exact: true }).waitFor()
+    await aiPanel.getByLabel('Mensaje de prueba').fill('Horario de Central')
+    await aiPanel.getByRole('button', { name: 'Enviar', exact: true }).click()
+    await aiPanel.locator('.bubble.reply').filter({ hasText: /^Central abre a las 08:00\.$/ }).waitFor()
+    await aiPanel.getByText('Redactado con IA · 123 ms', { exact: true }).click()
+    await aiPanel.getByText('Herramientas ejecutadas · consultar_santidad', { exact: true }).waitFor()
+    await aiPanel.getByRole('listitem').filter({ hasText: /^Central abre a las 08:00\.$/ }).waitFor()
+    await aiPanel.getByRole('button', { name: 'Reiniciar', exact: true }).click()
+    await aiPanel.getByText('Escribe una consulta para empezar la conversación.').waitFor()
     await aiPanel.getByRole('button', { name: 'Cerrar', exact: true }).click()
     await aiPanel.waitFor({ state: 'hidden' })
     await page.locator('.conversation-item').filter({ hasText: 'Cliente web' }).click()

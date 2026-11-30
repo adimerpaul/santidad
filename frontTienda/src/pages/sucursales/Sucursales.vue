@@ -54,8 +54,17 @@
                     </div>
 
                     <div class="q-mt-sm q-gutter-sm">
-                      <q-btn v-if="sucursal.whatsapp" :href="sucursal.whatsapp" target="_blank" color="green-7" icon="fab fa-whatsapp" label="WhatsApp · Turno 1" no-caps dense unelevated />
-                      <q-btn v-if="sucursal.whatsapp_turno_2" :href="sucursal.whatsapp_turno_2" target="_blank" color="teal-7" icon="fab fa-whatsapp" label="WhatsApp · Turno 2" no-caps dense unelevated />
+                      <q-btn
+                        v-if="sucursal.whatsapp_consulta_url || sucursal.whatsapp"
+                        :href="sucursal.whatsapp_consulta_url || ('https://wa.me/' + (String(sucursal.whatsapp || '59172319869').replace(/\D/g, '') || '59172319869') + '?text=' + encodeURIComponent('Hola, deseo realizar una consulta en la sucursal ' + sucursal.nombre + ': '))"
+                        target="_blank"
+                        color="green-7"
+                        icon="fab fa-whatsapp"
+                        label="Consultar por WhatsApp"
+                        no-caps
+                        dense
+                        unelevated
+                      />
                       <q-btn v-if="sucursal.facebook" :href="sucursal.facebook" target="_blank" color="indigo-7" icon="fab fa-facebook" label="Facebook" no-caps dense unelevated />
                       <q-btn outline color="primary" icon="my_location" label="Centrar en mapa" no-caps dense @click="focusSucursal(sucursal, true)" />
                     </div>
@@ -115,8 +124,12 @@
                         <div class="popup-title">{{ sucursal.nombre }}</div>
                         <div class="popup-sub">{{ sucursal.direccion }}</div>
                         <div class="q-mt-xs q-gutter-xs">
-                          <a v-if="sucursal.whatsapp" :href="sucursal.whatsapp" target="_blank" class="popup-btn whatsapp">WhatsApp T1</a>
-                          <a v-if="sucursal.whatsapp_turno_2" :href="sucursal.whatsapp_turno_2" target="_blank" class="popup-btn whatsapp turno-2">WhatsApp T2</a>
+                          <a
+                            v-if="sucursal.whatsapp_consulta_url || sucursal.whatsapp"
+                            :href="sucursal.whatsapp_consulta_url || ('https://wa.me/' + (String(sucursal.whatsapp || '59172319869').replace(/\D/g, '') || '59172319869') + '?text=' + encodeURIComponent('Hola, deseo realizar una consulta en la sucursal ' + sucursal.nombre + ': '))"
+                            target="_blank"
+                            class="popup-btn whatsapp"
+                          >Consultar por WhatsApp</a>
                           <a v-if="sucursal.facebook" :href="sucursal.facebook" target="_blank" class="popup-btn alt">Facebook</a>
                         </div>
                       </div>

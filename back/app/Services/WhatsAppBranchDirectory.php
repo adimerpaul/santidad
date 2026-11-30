@@ -20,7 +20,10 @@ class WhatsAppBranchDirectory
 
     public function active(): Collection
     {
-        return $this->activeBranches ??= Agencia::where('status', 'ACTIVO')->orderBy('nombre')->orderBy('id')->get();
+        $load = fn () => Agencia::where('status', 'ACTIVO')->orderBy('nombre')->orderBy('id')->get();
+        return $this->activeBranches ??= app()->environment('testing')
+            ? $load()
+            : \Illuminate\Support\Facades\Cache::remember('whatsapp-public-branches', 60, $load);
     }
 
     public function match(string $message, Collection $branches, bool $allowFuzzy = true): Collection
@@ -58,13 +61,33 @@ class WhatsAppBranchDirectory
 
     private function aliases(Agencia $branch): array
     {
+        $rawLower = Str::lower(Str::ascii((string) $branch->nombre));
+        $parenthetical = [];
+        if (preg_match_all('/\(([^)]+)\)/', $rawLower, $parens)) {
+            foreach ($parens[1] as $inside) {
+                $cleanInside = trim(preg_replace('/\s+/', ' ', preg_replace('/[^a-z0-9 ]+/', ' ', $inside)));
+                if (strlen($cleanInside) >= 3) {
+                    $parenthetical[] = $cleanInside;
+                    $shortInside = trim(preg_replace('/\s+/', ' ', preg_replace('/\b(de|del|la|el|las|los)\b/', ' ', $cleanInside)));
+                    if (strlen($shortInside) >= 3) {
+                        $parenthetical[] = $shortInside;
+                    }
+                }
+            }
+        }
+
         $name = str_replace('.', ' ', $this->language->normalize($branch->nombre));
-        $commonNames = preg_match('/\bcasa matriz\b/', $name) ? ['central'] : [];
+        $commonNames = preg_match('/\bcasa matriz\b/', $name) ? ['central', 'casa matriz'] : [];
         $name = trim(preg_replace('/\b(farmacias?|suc|sucursal|agencia|la|del|de)\b/', ' ', $name));
         $name = trim(preg_replace('/\s+/', ' ', $name));
 
-        return array_unique(array_merge($commonNames, array_filter([$name, $this->language->normalize((string) $branch->sucursal), ...explode(' ', $name)],
-            fn ($alias) => strlen($alias) >= 3 && !in_array($alias, ['terminal', 'casa', 'matriz', 'central'], true) || $alias === $name && strlen($alias) >= 3)));
+        $genericWords = ['terminal', 'casa', 'matriz', 'central', 'santidad', 'divina', 'parque', 'union', 'mercado', 'iii', 'iv'];
+        $tokens = array_filter(
+            [$name, $this->language->normalize((string) $branch->sucursal), ...explode(' ', $name)],
+            fn ($alias) => (strlen($alias) >= 3 && !in_array($alias, $genericWords, true)) || ($alias === $name && strlen($alias) >= 3)
+        );
+
+        return array_values(array_unique(array_merge($commonNames, $parenthetical, $tokens)));
     }
 
     public function withoutBranch(string $message, Agencia $branch): string
@@ -79,16 +102,49 @@ class WhatsAppBranchDirectory
         return trim($text);
     }
 
+    public function formatMoment(CarbonImmutable $date, ?string $time = null): string
+    {
+        $days = [1 => 'lunes', 2 => 'martes', 3 => 'miércoles', 4 => 'jueves', 5 => 'viernes', 6 => 'sábado', 7 => 'domingo'];
+        $dayName = $days[$date->isoWeekday()] ?? 'hoy';
+        $t = $time ?? $date->format('H:i');
+        if (preg_match('/^(\d{1,2}):(\d{2})$/', $t, $m)) {
+            $h = (int) $m[1];
+            $min = $m[2];
+            $period = $h >= 12 && $h < 24 ? 'p. m.' : 'a. m.';
+            $h12 = $h % 12 === 0 ? 12 : $h % 12;
+            return "$dayName $h12:$min $period";
+        }
+
+        return "$dayName " . $date->format('d/m/Y');
+    }
+
     public function when(string $text): array
     {
         $text = preg_replace('/\b([ap])\s*\.\s*m\.?/', '$1m', $text);
         $now = CarbonImmutable::now(self::ZONE);
         $date = null;
+        $months = [
+            'enero' => 1, 'febrero' => 2, 'marzo' => 3, 'abril' => 4, 'mayo' => 5, 'junio' => 6,
+            'julio' => 7, 'agosto' => 8, 'septiembre' => 9, 'setiembre' => 9, 'octubre' => 10, 'noviembre' => 11, 'diciembre' => 12,
+        ];
         if (preg_match('/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/', $text, $parts)) {
             if (!checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1])) {
                 return [null, null, '¿Qué fecha deseas consultar?'];
             }
             $date = sprintf('%04d-%02d-%02d', $parts[1], $parts[2], $parts[3]);
+        } elseif (preg_match('/\b(\d{1,2})\s+(?:de\s+)?(' . implode('|', array_keys($months)) . ')(?:\s+(?:de|del)\s+(\d{4}))?\b/', $text, $parts)) {
+            $day = (int) $parts[1];
+            $month = $months[$parts[2]];
+            $explicitYear = isset($parts[3]) && $parts[3] !== '' ? (int) $parts[3] : null;
+            $year = $explicitYear ?? $now->year;
+            if (!checkdate($month, $day, $year)) {
+                return [null, null, '¿Qué fecha deseas consultar?'];
+            }
+            $candidate = sprintf('%04d-%02d-%02d', $year, $month, $day);
+            if ($explicitYear === null && $candidate < $now->toDateString() && checkdate($month, $day, $year + 1)) {
+                $candidate = sprintf('%04d-%02d-%02d', $year + 1, $month, $day);
+            }
+            $date = $candidate;
         } elseif (preg_match('/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?\b/', $text, $parts)) {
             $year = (int) ($parts[3] ?? $now->year);
             if (!checkdate((int) $parts[2], (int) $parts[1], $year)) {
@@ -100,12 +156,26 @@ class WhatsAppBranchDirectory
         } elseif (preg_match('/\b(' . implode('|', self::DAYS) . ')\b/', $text, $parts)) {
             $day = array_search($parts[1], self::DAYS, true) + 1;
             $date = $now->addDays(($day - $now->isoWeekday() + 7) % 7)->toDateString();
-        } elseif (preg_match('/\bferiados?\b/', $text)) {
+        } elseif (preg_match('/\b(?:feriados?|feriando)\b/', $text)) {
             return [null, null, '¿Qué fecha del feriado deseas consultar?'];
         }
 
+        $wordHours = [
+            'una' => '1', 'dos' => '2', 'tres' => '3', 'cuatro' => '4', 'cinco' => '5', 'seis' => '6',
+            'siete' => '7', 'ocho' => '8', 'nueve' => '9', 'diez' => '10', 'once' => '11', 'doce' => '12',
+        ];
+        $normalizedTimeText = preg_replace_callback(
+            '/\b(a las?|tipo|como a las?|cerca de las?|pasadas las?)\s+(' . implode('|', array_keys($wordHours)) . ')\b/',
+            fn ($m) => $m[1] . ' ' . $wordHours[$m[2]],
+            $text
+        );
+
         $time = null;
-        if (preg_match('/\b(?:(?:a las?|tipo)\s+(\d{1,2})|(\d{1,2})(?=\s*(?::|am\b|pm\b)))\s*(?::([0-9]{2})|\s+y\s+(media|cuarto))?\s*(am|pm|de la manana|de la tarde|de la noche|de (?:la )?madrugada)?\b/', $text, $parts)) {
+        if (preg_match('/\b(?:al?\s+)?mediodia\b/', $normalizedTimeText)) {
+            $time = '12:00';
+        } elseif (preg_match('/\b(?:a\s+(?:la\s+)?)?media\s*noche\b/', $normalizedTimeText)) {
+            $time = '00:00';
+        } elseif (preg_match('/\b(?:(?:a las?|tipo|como a las?|cerca de las?|pasadas las?)\s+(\d{1,2})|(\d{1,2})(?=\s*(?::|am\b|pm\b|de la (?:manana|tarde|noche|madrugada)|del mediodia)))\s*(?::([0-9]{2})|\s+y\s+(media|cuarto))?\s*(am|pm|de la manana|del mediodia|de la tarde|de la noche|de (?:la )?madrugada)?\b/', $normalizedTimeText, $parts)) {
             $hour = (int) ($parts[1] !== '' ? $parts[1] : $parts[2]);
             $minute = (int) (($parts[3] ?? '') !== '' ? $parts[3] : match ($parts[4] ?? '') { 'media' => 30, 'cuarto' => 15, default => 0 });
             $period = $parts[5] ?? '';
@@ -117,9 +187,15 @@ class WhatsAppBranchDirectory
                 return [$date, null, "¿Te refieres a las $candidate a. m. o p. m.?", $candidate];
             }
             if ($period !== '') {
-                $hour = $hour % 12 + (in_array($period, ['pm', 'de la tarde', 'de la noche'], true) ? 12 : 0);
+                if ($hour === 12) {
+                    $hour = in_array($period, ['am', 'de la noche', 'de madrugada', 'de la madrugada'], true) ? 0 : 12;
+                } else {
+                    $hour = $hour + (in_array($period, ['pm', 'de la tarde', 'de la noche'], true) ? 12 : 0);
+                }
             }
             $time = sprintf('%02d:%02d', $hour, $minute);
+        } elseif (preg_match('/\b(?:en|por|de)\s+la\s+madrugada\b/', $normalizedTimeText)) {
+            $time = '02:00';
         }
 
         return [$date, $time, null];
@@ -164,33 +240,51 @@ class WhatsAppBranchDirectory
         return implode("\n", $lines);
     }
 
-    public function directoryMessages(Collection $branches, CarbonImmutable $date, ?string $checkTime = null): array
+    public function directoryMessages(Collection $branches, CarbonImmutable $date, ?string $checkTime = null, bool $hoursOnly = false, bool $addressOnly = false, ?string $customHeading = null): array
     {
-        $heading = '*Sucursales de Santidad Divina*';
+        $heading = $customHeading ?? match (true) {
+            $hoursOnly => 'Estos son los horarios de nuestras sucursales:',
+            $addressOnly => 'Estas son las direcciones de nuestras sucursales:',
+            default => '*Sucursales de Santidad Divina*',
+        };
         $messages = [];
         $message = $heading;
 
         foreach ($branches as $branch) {
             $name = Str::squish(str_replace('*', '', $branch->nombre));
             $address = Str::squish((string) $branch->direccion) ?: 'Por confirmar';
-            $windows = $this->scheduled($branch, $date);
-            if ($windows === null) {
-                $hours = 'Horario habitual: ' . ($this->reportedSchedule($branch) ?: 'Por confirmar');
-            } else {
-                $ranges = array_map(fn ($window) => implode('–', $window), $windows);
-                $label = $date->isToday() ? 'de hoy' : 'del ' . $date->format('d/m/Y');
-                $hours = "Horario $label: " . ($ranges ? implode(' · ', $ranges) : 'Sin atención programada');
-                if ($checkTime !== null && $windows) {
-                    $hours .= $this->isWithinHours($windows, $checkTime)
-                        ? "\nEn horario a las $checkTime"
-                        : "\nFuera de horario a las $checkTime";
+            $hours = '';
+            if (!$addressOnly) {
+                $windows = $this->scheduled($branch, $date);
+                if ($windows === null) {
+                    $hours = 'Horario habitual: ' . ($this->reportedSchedule($branch) ?: 'Por confirmar');
+                } else {
+                    $ranges = array_map(fn ($window) => implode('–', $window), $windows);
+                    $label = $date->isToday() ? 'de hoy' : 'del ' . $date->format('d/m/Y');
+                    $hours = "Horario $label: " . ($ranges ? implode(' · ', $ranges) : 'Sin atención programada');
+                    if ($checkTime !== null && $windows) {
+                        $hours .= $this->isWithinHours($windows, $checkTime)
+                            ? "\nEn horario a las $checkTime"
+                            : "\nFuera de horario a las $checkTime";
+                    }
                 }
             }
 
-            $entry = "\n\n*📍 $name*\nDirección: $address\n$hours";
+            $lines = ["*📍 $name*"];
+            if (!$hoursOnly) {
+                $lines[] = $addressOnly ? $address : "Dirección: $address";
+            }
+            if (!$addressOnly && $hours !== '') {
+                $lines[] = $hours;
+            }
+            $entry = "\n\n" . implode("\n", $lines);
             if (mb_strlen($message . $entry) > self::DIRECTORY_MESSAGE_LENGTH) {
                 $messages[] = $message;
-                $message = '*Sucursales de Santidad Divina · continuación*';
+                $message = match (true) {
+                    $hoursOnly => '*Horarios · continuación*',
+                    $addressOnly => '*Direcciones · continuación*',
+                    default => '*Sucursales de Santidad Divina · continuación*',
+                };
             }
             $message .= $entry;
         }
