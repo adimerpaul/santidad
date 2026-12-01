@@ -10,6 +10,21 @@ use Illuminate\Support\Facades\Schema;
 
 class WhatsAppProductCatalog
 {
+    private const GENERIC_SEARCH_WORDS = [
+        'comp', 'comprimido', 'comprimidos', 'compuesto', 'compuestos',
+        'caps', 'capsula', 'capsulas', 'blanda', 'blandas',
+        'tableta', 'tabletas', 'tab', 'gragea', 'grageas',
+        'jarabe', 'jarabes', 'jbe', 'gota', 'gotas', 'gts', 'gotero',
+        'sobre', 'sobres', 'sachet', 'granulado', 'polvo',
+        'suspension', 'susp', 'solucion', 'oral',
+        'ampolla', 'ampollas', 'amp', 'inyectable', 'inyectables', 'vial', 'jeringa',
+        'crema', 'cremas', 'pomada', 'pomadas', 'unguento', 'unguentos', 'gel',
+        'spray', 'atomizador', 'nasal', 'supositorio', 'supositorios', 'ovulo', 'ovulos',
+        'infantil', 'pediatrico', 'pediatrica', 'bebe', 'bebes', 'nino', 'ninos', 'kids', 'junior',
+        'adulto', 'adultos', 'plus', 'forte', 'max', 'extra', 'ultra',
+        'caja', 'frasco', 'fco', 'tubo', 'unidad', 'unidades', 'trat',
+    ];
+
     public function __construct(private WhatsAppProductPolicy $policy, private WhatsAppIntentDetector $language,
         private PromotionPricingService $pricing)
     {
@@ -25,9 +40,19 @@ class WhatsAppProductCatalog
     public function search(string $text): Collection
     {
         $terms = $this->terms($text);
-        if (!$terms || !array_filter($terms, fn ($word) => strlen($word) >= 4 && !ctype_digit($word))) {
+        $wordTerms = array_values(array_filter(
+            $terms,
+            fn ($word) => strlen($word) >= 4 && !ctype_digit($word) && !preg_match('/^\d+(?:ml|g|gr|mg)$/', $word)
+        ));
+        if (!$wordTerms) {
             return collect();
         }
+
+        $distinctiveTerms = array_values(array_filter(
+            $wordTerms,
+            fn ($word) => !in_array($word, self::GENERIC_SEARCH_WORDS, true)
+        ));
+        $sqlTerms = array_slice($distinctiveTerms ?: $wordTerms, 0, 4);
 
         $scores = [];
         $hasCat = Schema::hasTable('categories') && Schema::hasColumn('products', 'category_id');
@@ -39,10 +64,9 @@ class WhatsAppProductCatalog
         if ($hasSub) {
             $query->leftJoin('subcategories', 'subcategories.id', '=', 'products.subcategory_id')->addSelect('subcategories.name as catalog_subcategory');
         }
-        $needles = array_slice(array_values(array_filter($terms, fn ($word) => strlen($word) >= 4 && !ctype_digit($word))), 0, 4);
-        $query->where(function ($query) use ($needles, $hasCat, $hasSub) {
-            foreach ($needles as $word) {
-                $prefix = substr($word, 0, 3);
+        $query->where(function ($query) use ($sqlTerms, $hasCat, $hasSub) {
+            foreach ($sqlTerms as $word) {
+                $prefix = substr($word, 0, strlen($word) >= 6 ? 4 : 3);
                 foreach (['products.nombre', 'products.marca', 'products.nombreComun'] as $column) {
                     $query->orWhere($column, 'like', '%' . $prefix . '%');
                 }
@@ -54,8 +78,21 @@ class WhatsAppProductCatalog
                 }
             }
         });
+
+        $rankSql = [];
+        $rankBindings = [];
+        foreach ($sqlTerms as $word) {
+            $prefix = substr($word, 0, strlen($word) >= 6 ? 4 : 3);
+            $rankSql[] = '(CASE WHEN LOWER(products.nombre) LIKE ? THEN 3 WHEN LOWER(COALESCE(products.nombreComun, \'\')) LIKE ? THEN 2 ELSE 0 END)';
+            $rankBindings[] = '%' . $prefix . '%';
+            $rankBindings[] = '%' . $prefix . '%';
+        }
+        if ($rankSql) {
+            $query->orderByRaw('(' . implode(' + ', $rankSql) . ') DESC', $rankBindings);
+        }
+
         $normalizedQuery = $this->normalizePresentation($text);
-        foreach ($query->orderBy('products.id')->limit(100)->get() as $candidate) {
+        foreach ($query->orderBy('products.id')->limit(250)->get() as $candidate) {
             $candidateText = $this->normalizePresentation("$candidate->nombre $candidate->marca $candidate->nombreComun $candidate->catalog_category $candidate->catalog_subcategory");
             if (!$this->matchesRequestedFormText($normalizedQuery, $candidateText)) {
                 continue;
@@ -63,15 +100,20 @@ class WhatsAppProductCatalog
             $words = preg_split('/[^a-z0-9]+/', $candidateText);
             $score = 0;
             $strong = false;
+            $distinctiveMatched = false;
             foreach ($terms as $term) {
+                $isDistinctive = !ctype_digit($term)
+                    && !preg_match('/^\d+(?:ml|g|gr|mg)$/', $term)
+                    && !in_array($term, self::GENERIC_SEARCH_WORDS, true);
                 $singular = strlen($term) >= 5 && str_ends_with($term, 's') ? rtrim($term, 's') : null;
                 $plural = strlen($term) >= 4 && !str_ends_with($term, 's') ? ($term . 's') : null;
                 if (in_array($term, $words, true)
                     || ($singular && in_array($singular, $words, true))
                     || ($plural && in_array($plural, $words, true))
                 ) {
-                    $score += 4;
+                    $score += $isDistinctive ? 5 : 3;
                     $strong = $strong || !ctype_digit($term);
+                    $distinctiveMatched = $distinctiveMatched || $isDistinctive;
                     continue;
                 }
                 if (preg_match('/^\d+(?:ml|g|gr|mg)?$/', $term)) {
@@ -80,9 +122,13 @@ class WhatsAppProductCatalog
                     }
                     $score += 4;
                 } elseif (strlen($term) >= 5 && array_filter($words, fn ($word) => $this->isTypoMatch($term, $word))) {
-                    $score += 3;
+                    $score += $isDistinctive ? 4 : 2;
                     $strong = true;
+                    $distinctiveMatched = $distinctiveMatched || $isDistinctive;
                 }
+            }
+            if ($distinctiveTerms && !$distinctiveMatched) {
+                continue;
             }
             if ($strong && $score >= max(3, count($terms) * 2)) {
                 $scores[$candidate->id] = $score;

@@ -1004,7 +1004,7 @@ class WhatsAppConversation
             $full = trim($item->nombre . ($item->marca ? " · {$item->marca}" : ''));
             return [
                 'id' => "support:prod:{$item->id}",
-                'title' => mb_substr(trim((string) $item->nombre), 0, 24),
+                'title' => $this->compactProductTitle((string) $item->nombre),
                 'description' => mb_substr($full, 0, 72),
             ];
         })->all();
@@ -1020,6 +1020,45 @@ class WhatsAppConversation
                 ]],
             ],
         ];
+    }
+
+    private function compactProductTitle(string $rawName): string
+    {
+        $clean = trim((string) preg_replace('/\s+/u', ' ', $rawName));
+        if (mb_strlen($clean) <= 24) {
+            return $clean;
+        }
+
+        $short = preg_replace([
+            '/\bCOMPRIMIDOS?\b/iu',
+            '/\bCAPSULAS?\b/iu',
+            '/\bAMPOLLAS?\b/iu',
+            '/\bTABLETAS?\b/iu',
+            '/\bSUSPENSION\b/iu',
+            '/\bJARABES?\b/iu',
+            '/\bSOBRES?\b/iu',
+            '/\bGOTAS?\b/iu',
+            '/\bCREMAS?\b/iu',
+            '/\bPOMADAS?\b/iu',
+            '/\bX\s+(?=(?:COMP|CAPS|AMP|TAB|SUSP|JBE|SOB|GTS|CREM|POM)\b)/iu',
+            '/\s+/u',
+        ], [
+            'COMP.', 'CAPS.', 'AMP.', 'TAB.', 'SUSP.', 'JBE.', 'SOB.', 'GTS.', 'CREM.', 'POM.', '', ' ',
+        ], $clean);
+        $short = trim((string) $short);
+        if (mb_strlen($short) <= 24) {
+            return $short;
+        }
+
+        if (preg_match('/^(.+?)\s+(\S{2,7})$/u', $short, $m)) {
+            $tail = $m[2];
+            $maxHead = 22 - mb_strlen($tail);
+            if ($maxHead >= 8) {
+                return rtrim(mb_substr($m[1], 0, $maxHead), ' .·-') . '… ' . $tail;
+            }
+        }
+
+        return mb_substr($short, 0, 24);
     }
 
     public function buildProductBranchInteractive(Product $product, Collection $branchesWithStock, bool $priceRequested): ?array

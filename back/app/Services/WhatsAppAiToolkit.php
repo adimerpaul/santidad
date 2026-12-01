@@ -491,25 +491,26 @@ class WhatsAppAiToolkit
         unset($memory['pending_availability'], $memory['pending_price']);
 
         $confirmed = $this->catalog->availability($product, $branch, $quantity);
+        $branchLabel = WhatsAppBranchDirectory::proseName($branch);
         $dir = trim((string) $branch->direccion);
         $lines = [];
         if ($confirmed === true) {
             $qtyNote = $quantity > 1 ? " ({$quantity} unidades)" : '';
-            $lines[] = "¡Con gusto! 😊 Sí contamos con disponibilidad de *{$product->nombre}*{$qtyNote} en *{$branch->nombre}*.";
+            $lines[] = "¡Con gusto! 😊 Sí contamos con disponibilidad de *{$product->nombre}*{$qtyNote} en *{$branchLabel}*.";
             if ($dir !== '') {
                 $lines[] = "📍 Dirección: {$dir}.";
             }
         } elseif ($confirmed === false) {
             $qtyNote = $quantity > 1 ? " para {$quantity} unidades" : '';
-            $lines[] = "Por el momento *{$product->nombre}* no tiene disponibilidad{$qtyNote} en *{$branch->nombre}*.";
+            $lines[] = "Por el momento *{$product->nombre}* no tiene disponibilidad{$qtyNote} en *{$branchLabel}*.";
             $others = $branches->reject(fn (Agencia $b) => $b->id === $branch->id)
                 ->filter(fn (Agencia $b) => $this->catalog->availability($product, $b, $quantity) === true)
-                ->pluck('nombre');
+                ->map(fn (Agencia $b) => WhatsAppBranchDirectory::proseName($b));
             if ($others->isNotEmpty()) {
                 $lines[] = 'Lo tenemos disponible en: *' . $others->implode('*, *') . '*.';
             }
         } else {
-            $lines[] = "*{$product->nombre}* en *{$branch->nombre}*" . ($dir !== '' ? " (📍 {$dir})" : '') . '.';
+            $lines[] = "*{$product->nombre}* en *{$branchLabel}*" . ($dir !== '' ? " (📍 {$dir})" : '') . '.';
             $lines[] = 'Por ahora no puedo confirmar la disponibilidad en tiempo real.';
         }
         if ($priceAsked) {
@@ -597,6 +598,15 @@ class WhatsAppAiToolkit
 
         $searchArg = trim((string) ($args['busqueda'] ?? ''));
         $msgWithoutBranch = $branch ? $this->directory->withoutBranch($cleanMessage, $branch) : $cleanMessage;
+
+        // When the customer's actual message has no new product words (e.g. "Precio", "Sí, ese", "En esa sucursal"),
+        // always preserve the exact product already selected in memory before running any text search!
+        if (!empty($memory['product_id']) && empty($args['alternativa']) && $this->catalog->isReference($msgWithoutBranch)) {
+            $remembered = $this->catalog->find((int) $memory['product_id']);
+            if ($remembered && $this->catalog->matchesRequestedFormAndGroup($cleanMessage, $remembered)) {
+                return collect([$remembered]);
+            }
+        }
 
         if ($searchArg !== '') {
             $found = $this->conversation->filterRejectedProducts(
@@ -995,9 +1005,15 @@ class WhatsAppAiToolkit
             ];
         }
 
+        $branchLabel = WhatsAppBranchDirectory::proseName($branch);
         $stockOk = $this->catalog->availability($product, $branch, $quantity);
         $otherBranches = $stockOk === false
-            ? array_values(array_filter($availableBranches, fn ($n) => $n !== $branch->nombre))
+            ? $this->directory->active()
+                ->reject(fn (Agencia $b) => $b->id === $branch->id)
+                ->filter(fn (Agencia $b) => $this->catalog->availability($product, $b, $quantity) === true)
+                ->map(fn (Agencia $b) => WhatsAppBranchDirectory::proseName($b))
+                ->values()
+                ->all()
             : [];
         $priceValue = $priceAsked ? $this->catalog->priceValue($product, $branch) : null;
         $priceFormatted = $priceAsked ? $this->catalog->price($product, $branch) : null;
@@ -1007,7 +1023,7 @@ class WhatsAppAiToolkit
             'encontrado' => true,
             'producto' => $product->nombre,
             'marca' => $product->marca,
-            'sucursal' => $branch->nombre,
+            'sucursal' => $branchLabel,
             'direccion_sucursal' => trim((string) $branch->direccion) ?: null,
             'cantidad_consultada' => $quantity,
             'disponible_en_sucursal' => $stockOk,

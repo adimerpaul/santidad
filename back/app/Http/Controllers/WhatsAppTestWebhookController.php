@@ -264,8 +264,15 @@ class WhatsAppTestWebhookController extends Controller
                     app(\App\Services\WhatsAppOrderIntake::class)->applyToCase($case, $intake, $name, $deliverToBot);
                 } else {
                     if ($case->status === 'resolved') {
-                        $reopenWithBot = $botEnabled && $case->updated_at
-                            && \Illuminate\Support\Carbon::parse($case->updated_at)->lt(\Illuminate\Support\Carbon::parse($receivedAt)->subHours(12));
+                        $cutoff = \Illuminate\Support\Carbon::parse($receivedAt)->subHours(12);
+                        $hadRecentHumanReply = $case->messages()
+                            ->whereIn('author', ['agent', 'whatsapp_app'])
+                            ->where('created_at', '>=', $cutoff)
+                            ->exists();
+                        $reopenWithBot = $botEnabled && (
+                            !$hadRecentHumanReply
+                            || ($case->updated_at && \Illuminate\Support\Carbon::parse($case->updated_at)->lt($cutoff))
+                        );
                         if ($reopenWithBot) {
                             $case->status = 'pending';
                             $case->mode = 'bot';

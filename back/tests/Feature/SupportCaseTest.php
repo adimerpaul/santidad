@@ -2369,6 +2369,129 @@ class SupportCaseTest extends TestCase
         }
     }
 
+    public function test_large_catalog_plus_comprimido_queries_and_price_followup_keep_selected_product(): void
+    {
+        config([
+            'services.whatsapp_webhook.bot_enabled' => true,
+            'services.whatsapp_webhook.access_token' => 'test-graph-token',
+            'services.whatsapp_webhook.catalog_price_channel' => 'physical',
+        ]);
+        Http::fake(['https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.out']]], 200)]);
+
+        DB::table('agencias')->where('id', 1)->update([
+            'nombre' => 'FCIA SANTIDAD-DIVINA S.R.L. 1',
+            'direccion' => 'Velazco Galvarro Nº 2268 entre Santa Barbara y Arce',
+            'status' => 'ACTIVO',
+        ]);
+
+        // Seed 140 low-ID "PLUS COMPRIMIDO" OTC products (including DEGRALER PLUS and ARACYL PLUS)
+        $bulk = [
+            [
+                'nombre' => 'DEGRALER PLUS X COMPRIMIDOS',
+                'marca' => 'LABORATORIOS BAGÓ BOLIVIA S.A.',
+                'activo' => 'ACTIVO',
+                'whatsapp_classification' => 'otc',
+                'precio' => 4.50,
+                'cantidadSucursal1' => 20,
+            ],
+            [
+                'nombre' => 'ARACYL PLUS 5MG/10MG X COMPRIMIDO',
+                'marca' => 'LABORATORIOS FARMEDICAL',
+                'activo' => 'ACTIVO',
+                'whatsapp_classification' => 'otc',
+                'precio' => 5.00,
+                'cantidadSucursal1' => 20,
+            ],
+        ];
+        for ($i = 1; $i <= 140; $i++) {
+            $bulk[] = [
+                'nombre' => "MEDICAMENTO GENERICO {$i} PLUS X COMPRIMIDO",
+                'marca' => 'LAB TEST',
+                'activo' => 'ACTIVO',
+                'whatsapp_classification' => 'otc',
+                'precio' => 2.00,
+                'cantidadSucursal1' => 10,
+            ];
+        }
+        DB::table('products')->insert($bulk);
+
+        $compId = DB::table('products')->insertGetId([
+            'nombre' => 'ESPASMO DIOXADOL PLUS X COMPRIMIDO',
+            'marca' => 'LABORATORIOS BAGÓ BOLIVIA S.A.',
+            'activo' => 'ACTIVO',
+            'whatsapp_classification' => 'otc',
+            'precio' => 3.50,
+            'cantidadSucursal1' => 25,
+        ]);
+        $ampId = DB::table('products')->insertGetId([
+            'nombre' => 'ESPASMO DIOXADOL PLUS X AMPOLLA',
+            'marca' => 'LABORATORIOS BAGÓ BOLIVIA S.A.',
+            'activo' => 'ACTIVO',
+            'whatsapp_classification' => 'otc',
+            'precio' => 12.00,
+            'cantidadSucursal1' => 10,
+        ]);
+
+        $catalog = app(\App\Services\WhatsAppProductCatalog::class);
+        $conv = app(\App\Services\WhatsAppConversation::class);
+        $toolkit = app(\App\Services\WhatsAppAiToolkit::class);
+
+        // 1. Unenabled medicine ("Viadil compuesto comprimidos") must NEVER match DEGRALER PLUS / ARACYL PLUS via generic words
+        $this->assertTrue($catalog->search('Tiene viadil compuesto comprimidos')->isEmpty());
+
+        // 2. High-ID product with "plus" + "comprimido" is found accurately despite >140 earlier COMPRIMIDO/PLUS rows
+        $espasmoMatches = $catalog->search('Precio espasmo dioxadol plus');
+        $this->assertTrue($espasmoMatches->contains('id', $compId));
+        $this->assertFalse($espasmoMatches->contains('nombre', 'DEGRALER PLUS X COMPRIMIDOS'));
+
+        // 3. Interactive choice buttons distinguish COMPRIMIDO vs AMPOLLA within 24 chars
+        $interactive = $conv->buildProductChoiceInteractive(collect([$catalog->find($compId), $catalog->find($ampId)]));
+        $titles = array_column($interactive['action']['sections'][0]['rows'], 'title');
+        $this->assertNotSame($titles[0], $titles[1]);
+        $this->assertLessThanOrEqual(24, mb_strlen($titles[0]));
+        $this->assertLessThanOrEqual(24, mb_strlen($titles[1]));
+
+        // 4. Bot-only resolved case reopens immediately with Bot when customer writes again within seconds
+        $this->postWhatsAppText('wamid.g1', 'Buenas noches')->assertOk();
+        $caseId = (int) DB::table('support_cases')->value('id');
+        $this->authenticate(1);
+        $this->patchJson("/api/support/cases/{$caseId}", ['action' => 'resolve'])->assertOk();
+        $this->postWhatsAppText('wamid.g2', 'Hay espasmo dioxadol')->assertOk();
+        $reopened = \App\Models\SupportCase::findOrFail($caseId);
+        $this->assertSame('bot', $reopened->mode);
+
+        // 5. Follow-up "Precio" after selecting ESPASMO DIOXADOL PLUS X COMPRIMIDO and SANTIDAD DIVINA 1 keeps exact product & friendly branch name
+        $reopened->whatsapp_context = [
+            'product_id' => $compId,
+            'branch_id' => 1,
+            'branch_confirmed' => true,
+            'intents' => ['disponibilidad'],
+        ];
+        $reopened->whatsapp_context_expires_at = now()->addHour();
+        $reopened->save();
+
+        $execution = $toolkit->run(
+            $reopened,
+            'Precio',
+            null,
+            null,
+            [[
+                'name' => 'consultar_productos',
+                'arguments' => [
+                    'busqueda' => 'ESPASMO DIOXADOL PLUS X COMPRIMIDO',
+                    'sucursal' => 'FCIA SANTIDAD-DIVINA S.R.L. 1',
+                    'incluir_precio' => true,
+                ],
+            ]],
+            ['precio']
+        );
+
+        $prodFacts = $execution['tool_results']['consulta_productos'] ?? [];
+        $this->assertSame('ESPASMO DIOXADOL PLUS X COMPRIMIDO', $prodFacts['producto'] ?? null);
+        $this->assertSame('SANTIDAD DIVINA 1', $prodFacts['sucursal'] ?? null);
+        $this->assertSame('3,50', $prodFacts['precio_bs'] ?? null);
+    }
+
     private function lastBotText(): string
     {
         return DB::table('support_messages')->where('author', 'bot')->latest('id')->value('text');
