@@ -49,6 +49,9 @@ Route::get('distribuidoras-list', [ProductController::class, 'getDistribuidoras'
 // --- Público / pre-auth ---
 Route::get('webhooks/whatsapp', [WhatsAppTestWebhookController::class, 'verify']);
 Route::post('webhooks/whatsapp', [WhatsAppTestWebhookController::class, 'receive']);
+Route::get('support/cases/{caseId}/messages/{messageId}/media', [\App\Http\Controllers\SupportCaseController::class, 'streamMedia'])
+    ->whereNumber(['caseId', 'messageId'])
+    ->middleware('throttle:120,1');
 
 Route::post('/login', [UserController::class,'login']);
 Route::post('upload/{id}/{option}', [UploadController::class, 'upload']);

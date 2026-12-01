@@ -403,6 +403,50 @@
                   >
                   <span class="bubble-zoom-hint"><q-icon name="zoom_in" size="14px" /></span>
                 </div>
+                <div v-if="message.media?.url" class="bubble-media-box">
+                  <div
+                    v-if="message.media.kind === 'image' && !hiddenImages[`m:${message.id}`]"
+                    class="bubble-image-wrap customer-media-wrap"
+                    @click="zoomedImage = message.media.url"
+                  >
+                    <img
+                      :src="message.media.url"
+                      alt="Imagen enviada por WhatsApp"
+                      class="bubble-image customer-media-img"
+                      loading="lazy"
+                      @error="hiddenImages[`m:${message.id}`] = true"
+                    >
+                    <span class="bubble-zoom-hint"><q-icon name="zoom_in" size="14px" /> Ampliar</span>
+                  </div>
+                  <video
+                    v-else-if="message.media.kind === 'video'"
+                    :src="message.media.url"
+                    controls
+                    playsinline
+                    preload="metadata"
+                    class="bubble-video"
+                  />
+                  <audio
+                    v-else-if="message.media.kind === 'audio'"
+                    :src="message.media.url"
+                    controls
+                    preload="metadata"
+                    class="bubble-audio"
+                  />
+                  <a
+                    v-else-if="message.media.kind === 'document'"
+                    :href="message.media.url"
+                    target="_blank"
+                    rel="noopener"
+                    class="bubble-doc-card"
+                  >
+                    <q-icon name="description" size="22px" color="teal-8" />
+                    <div class="bubble-doc-copy">
+                      <strong>{{ message.media.filename || 'Documento adjunto' }}</strong>
+                      <span>Abrir documento en nueva pestaña ↗</span>
+                    </div>
+                  </a>
+                </div>
                 <p v-if="message.author === 'bot'">
                   <template v-for="(part, index) in botTextParts(message.text)" :key="index">
                     <strong v-if="index % 2">{{ part.slice(1, -1) }}</strong>
@@ -623,8 +667,22 @@
 
     <q-dialog v-model="zoomOpen">
       <q-card class="zoom-dialog-card">
-        <q-btn flat round dense icon="close" color="grey-9" class="zoom-close-btn" v-close-popup aria-label="Cerrar imagen" />
-        <img v-if="zoomedImage" :src="zoomedImage" alt="Vista ampliada del producto" class="zoom-dialog-img">
+        <div class="zoom-toolbar">
+          <q-btn
+            v-if="zoomedImage"
+            flat
+            dense
+            no-caps
+            icon="open_in_new"
+            color="teal-9"
+            label="Abrir original"
+            :href="zoomedImage"
+            target="_blank"
+            rel="noopener"
+          />
+          <q-btn flat round dense icon="close" color="grey-9" v-close-popup aria-label="Cerrar imagen" />
+        </div>
+        <img v-if="zoomedImage" :src="zoomedImage" alt="Vista ampliada" class="zoom-dialog-img">
       </q-card>
     </q-dialog>
   </q-page>
@@ -1868,25 +1926,60 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 .interactive-row-copy strong { font-size: 12px; font-weight: 700; color: #0f172a; line-height: 1.3; }
 .interactive-row-copy span { font-size: 11.5px; color: #475569; line-height: 1.35; }
 
+.bubble-media-box { margin: 6px 0 8px; }
+.customer-media-wrap { max-width: 280px; }
+.customer-media-img { max-height: 240px; width: 100%; object-fit: cover; }
+.bubble-video {
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  max-height: 240px;
+  border-radius: 10px;
+  background: #0f172a;
+}
+.bubble-audio {
+  display: block;
+  width: 260px;
+  max-width: 100%;
+  height: 38px;
+}
+.bubble-doc-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  text-decoration: none;
+  color: #0f172a;
+  max-width: 280px;
+  transition: background .15s, border-color .15s;
+}
+.bubble-doc-card:hover { background: #f0fdfa; border-color: #14b8a6; }
+.bubble-doc-copy { display: flex; flex-direction: column; min-width: 0; }
+.bubble-doc-copy strong { font-size: 12.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bubble-doc-copy span { font-size: 11px; color: #0f766e; font-weight: 600; }
+
 .zoom-dialog-card {
   position: relative;
-  padding: 12px;
+  padding: 10px 12px 12px;
   background: #ffffff;
   border-radius: 14px;
   max-width: 92vw;
   max-height: 90vh;
 }
-.zoom-close-btn {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  background: rgba(255, 255, 255, 0.9);
-  z-index: 2;
+.zoom-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 6px;
 }
 .zoom-dialog-img {
   display: block;
   max-width: 86vw;
-  max-height: 82vh;
+  max-height: 80vh;
   object-fit: contain;
 }
 

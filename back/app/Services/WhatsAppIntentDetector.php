@@ -109,6 +109,7 @@ class WhatsAppIntentDetector
 
         return [match (true) {
             preg_match('/\b(gracias|agradezco|muy amable|te pasaste)\b/', $text) === 1 => 'agradecimiento',
+            preg_match('/^(?:ok|okay|okey|dale|listo|perfecto|entendido|de acuerdo|esta bien|todo bien|super|genial|excelente|buenisimo|ah ya|aya)[ .!]*$/', $text) === 1 => 'agradecimiento',
             preg_match('/^(?:bueno |ok |listo |dale |perfecto )?(?:chao|chau|adios|hasta luego|hasta pronto|hasta manana|nos vemos|que tengan? buen(?:a|os)? (?:dia|tarde|noche))[ .!]*$/', $text) === 1 => 'despedida',
             preg_match('/^(?:(?:hola|ola|buenas|buen dia|buenos dias|buenas tardes|buenas noches|como esta[sn]?|que tal|disculp[ae]|una consulta|consulta|por favor)[ .!]*)+$/', $text) === 1 => 'saludo',
             preg_match('/\b(eres (?:un )?(?:bot|robot|una ia|inteligencia artificial)|quien eres|con quien hablo|en que (?:me )?puedes ayudar\w*|que puedes hacer|como (?:me )?ayudas)\b/', $text) === 1 => 'identidad',

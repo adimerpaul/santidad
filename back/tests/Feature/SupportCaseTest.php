@@ -2492,6 +2492,295 @@ class SupportCaseTest extends TestCase
         $this->assertSame('3,50', $prodFacts['precio_bs'] ?? null);
     }
 
+    public function test_product_discount_question_ok_courtesy_multiword_match_and_unforced_branch_prompt(): void
+    {
+        config([
+            'services.whatsapp_webhook.bot_enabled' => true,
+            'services.whatsapp_webhook.access_token' => 'test-graph-token',
+            'services.whatsapp_webhook.catalog_price_channel' => 'physical',
+        ]);
+
+        DB::table('agencias')->where('id', 1)->update([
+            'nombre' => 'FCIA SANTIDAD-DIVINA S.R.L. 1',
+            'direccion' => 'Velazco Galvarro Nº 2268 entre Santa Barbara y Arce',
+            'status' => 'ACTIVO',
+        ]);
+        DB::table('agencias')->where('id', 2)->update([
+            'nombre' => 'FCIA SANTIDAD-DIVINA S.R.L. 2',
+            'direccion' => 'San Felipe Nº 500 esq. Pisagua',
+            'status' => 'ACTIVO',
+        ]);
+
+        if (!Schema::hasTable('categories')) {
+            Schema::create('categories', function (Blueprint $table) {
+                $table->id();
+                $table->string('name');
+                $table->timestamps();
+            });
+        }
+        if (!Schema::hasColumn('products', 'category_id')) {
+            Schema::table('products', function (Blueprint $table) {
+                $table->unsignedBigInteger('category_id')->nullable();
+            });
+        }
+        if (!Schema::hasColumn('products', 'porcentaje')) {
+            Schema::table('products', function (Blueprint $table) {
+                $table->decimal('porcentaje', 8, 2)->default(0);
+            });
+        }
+        if (!Schema::hasColumn('products', 'cantidadSucursal2')) {
+            Schema::table('products', function (Blueprint $table) {
+                $table->integer('cantidadSucursal2')->default(0);
+            });
+        }
+        if (!Schema::hasTable('promotions')) {
+            (require database_path('migrations/2026_09_08_000002_create_promotions_tables.php'))->up();
+            (require database_path('migrations/2026_09_08_000004_add_mostrar_en_ofertas_to_promotions_table.php'))->up();
+        }
+
+        $catId = DB::table('categories')->insertGetId([
+            'name' => 'Dermocosmética',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('promotions')->insert([
+            'nombre' => 'PROMO PRIMAVERA',
+            'porcentaje' => 15,
+            'alcance' => 'CATEGORIA',
+            'category_id' => $catId,
+            'todas_agencias' => true,
+            'canal_fisico' => true,
+            'canal_web' => true,
+            'canal_app' => true,
+            'permanente' => true,
+            'activo' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $oldDrugId = DB::table('products')->insertGetId([
+            'nombre' => 'ESPASMO DIOXADOL PLUS X COMPRIMIDO',
+            'marca' => 'BAGÓ',
+            'activo' => 'ACTIVO',
+            'whatsapp_classification' => 'otc',
+            'precio' => 7.70,
+            'cantidadSucursal1' => 15,
+            'cantidadSucursal2' => 10,
+        ]);
+        $pigmentId = DB::table('products')->insertGetId([
+            'nombre' => 'HELIOCARE PIGMENT SOLUTION FLUID SPF 50 X 50 ML',
+            'marca' => 'HELIOCARE - CANTABRIA LABS',
+            'activo' => 'ACTIVO',
+            'whatsapp_classification' => 'non_regulated',
+            'category_id' => $catId,
+            'precio' => 362.12,
+            'cantidadSucursal1' => 4,
+            'cantidadSucursal2' => 6,
+        ]);
+        DB::table('products')->insert([
+            [
+                'nombre' => 'HELIOCARE 360 MINERAL FLUID SPF 50 X 50 ML',
+                'marca' => 'HELIOCARE - CANTABRIA LABS',
+                'activo' => 'ACTIVO',
+                'whatsapp_classification' => 'non_regulated',
+                'category_id' => $catId,
+                'precio' => 310.00,
+                'cantidadSucursal1' => 5,
+                'cantidadSucursal2' => 5,
+            ],
+            [
+                'nombre' => 'HELIOCARE AIRGEL SPF 50 X 60 ML',
+                'marca' => 'HELIOCARE - CANTABRIA LABS',
+                'activo' => 'ACTIVO',
+                'whatsapp_classification' => 'non_regulated',
+                'category_id' => $catId,
+                'precio' => 320.00,
+                'cantidadSucursal1' => 5,
+                'cantidadSucursal2' => 5,
+            ],
+        ]);
+
+        $catalog = app(\App\Services\WhatsAppProductCatalog::class);
+        $detector = app(\App\Services\WhatsAppIntentDetector::class);
+        $toolkit = app(\App\Services\WhatsAppAiToolkit::class);
+        $conv = app(\App\Services\WhatsAppConversation::class);
+
+        // 1. "Ok", "Listo", "Perfecto" are treated as polite acknowledgement, NOT unknown/confirmation of stale drug
+        $this->assertSame(['agradecimiento'], $detector->detect('Ok'));
+        $this->assertSame(['agradecimiento'], $detector->detect('Perfecto'));
+
+        // 2. Multi-word "heliocare pigmen" returns ONLY HELIOCARE PIGMENT (1 exact match), not other Heliocares
+        $matches = $catalog->search('Dije del heliocare pigmen');
+        $this->assertCount(1, $matches);
+        $this->assertSame($pigmentId, $matches->first()->id);
+
+        // 3. Prior case had ESPASMO DIOXADOL in SANTIDAD DIVINA 1; customer asks "Promociónes" -> clears stale product
+        $case = \App\Models\SupportCase::create([
+            'customer_name' => 'RC',
+            'source' => 'whatsapp',
+            'status' => 'open',
+            'mode' => 'bot',
+        ]);
+        $case->whatsapp_context = [
+            'product_id' => $oldDrugId,
+            'branch_id' => 1,
+            'branch_confirmed' => true,
+            'intents' => ['disponibilidad', 'precio'],
+        ];
+        $case->whatsapp_context_expires_at = now()->addHour();
+        $case->save();
+
+        $promoExec = $toolkit->run(
+            $case,
+            'Promociónes',
+            null,
+            null,
+            [['name' => 'consultar_promociones', 'arguments' => []]],
+            ['promociones']
+        );
+        $this->assertArrayNotHasKey('product_id', $promoExec['plan']['context']);
+
+        // 4. Customer asks "El heliocare pigmen está con este descuento ?" even if AI only called consultar_promociones:
+        //    automatically verifies HELIOCARE PIGMENT, reports 15% PROMO PRIMAVERA (Bs 307,80), and prompts to choose branch!
+        $case->whatsapp_context = $promoExec['plan']['context'];
+        $case->save();
+
+        $prodPromoExec = $toolkit->run(
+            $case,
+            'El heliocare pigmen está con este descuento ?',
+            null,
+            null,
+            [['name' => 'consultar_promociones', 'arguments' => []]],
+            ['promociones']
+        );
+        $replyText = $prodPromoExec['plan']['reply'][0];
+        $interactive = $prodPromoExec['plan']['reply'][2];
+        $this->assertFalse($prodPromoExec['can_write']);
+        $this->assertStringContainsString('15% de descuento', $replyText);
+        $this->assertStringContainsString('PROMO PRIMAVERA', $replyText);
+        $this->assertStringContainsString('307,80', $replyText);
+        $this->assertSame('list', $interactive['type'] ?? null);
+        $this->assertCount(2, $interactive['action']['sections'][0]['rows']);
+
+        // 5. Even when choosing from a multi-product list ("heliocare") without naming a branch, picking a product
+        //    prompts for branch selection instead of forcing the old branch from ESPASMO DIOXADOL!
+        $case->whatsapp_context = ['product_id' => $oldDrugId, 'branch_id' => 1, 'branch_confirmed' => true];
+        $case->save();
+        $multiExec = $toolkit->run(
+            $case,
+            'Tienen heliocare',
+            null,
+            null,
+            [['name' => 'consultar_productos', 'arguments' => ['busqueda' => 'heliocare']]],
+            ['disponibilidad']
+        );
+        $case->whatsapp_context = $multiExec['plan']['context'];
+        $case->whatsapp_bot_step = 'conversation';
+        $case->save();
+
+        $pickedPlan = $conv->plan($case, 'HELIOCARE PIGMENT… 50ML', "support:prod:{$pigmentId}");
+        $this->assertSame('list', $pickedPlan['reply'][2]['type'] ?? null);
+        $this->assertStringContainsString('¿En qué sucursal deseas consultar', $pickedPlan['reply'][0]);
+    }
+
+    public function test_customer_whatsapp_image_and_video_stream_securely_via_signed_url(): void
+    {
+        if (!Schema::hasColumn('support_messages', 'payload')) {
+            Schema::table('support_messages', function (Blueprint $table) {
+                $table->text('payload')->nullable();
+            });
+            \App\Models\SupportMessage::resetPayloadColumnCache();
+        }
+
+        $secret = 'whatsapp-test-secret';
+        config([
+            'services.whatsapp_webhook.app_secret' => $secret,
+            'services.whatsapp_webhook.test_phone_number_id' => '123456789',
+            'services.whatsapp_webhook.graph_version' => 'v25.0',
+            'services.whatsapp_webhook.access_token' => 'test-graph-token',
+            'services.whatsapp_webhook.bot_enabled' => false,
+        ]);
+
+        $body = json_encode([
+            'object' => 'whatsapp_business_account',
+            'entry' => [['changes' => [[
+                'field' => 'messages',
+                'value' => [
+                    'metadata' => ['phone_number_id' => '123456789'],
+                    'contacts' => [['wa_id' => '59170000000', 'profile' => ['name' => 'Paciente Receta']]],
+                    'messages' => [
+                        [
+                            'from' => '59170000000',
+                            'id' => 'wamid.img1',
+                            'timestamp' => (string) now()->timestamp,
+                            'type' => 'image',
+                            'image' => [
+                                'id' => 'media_img_999',
+                                'mime_type' => 'image/jpeg',
+                                'caption' => 'Mi receta médica',
+                            ],
+                        ],
+                        [
+                            'from' => '59170000000',
+                            'id' => 'wamid.vid1',
+                            'timestamp' => (string) now()->timestamp,
+                            'type' => 'video',
+                            'video' => [
+                                'id' => 'media_vid_888',
+                                'mime_type' => 'video/mp4',
+                            ],
+                        ],
+                    ],
+                ],
+            ]]]],
+        ], JSON_THROW_ON_ERROR);
+
+        $this->call('POST', '/api/webhooks/whatsapp', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_HUB_SIGNATURE_256' => 'sha256=' . hash_hmac('sha256', $body, $secret),
+        ], $body)->assertOk();
+
+        $caseId = (int) DB::table('support_cases')->value('id');
+        $this->authenticate(1);
+        $detail = $this->getJson("/api/support/cases/{$caseId}")->assertOk()->json();
+
+        $imgMedia = $detail['messages'][0]['media'] ?? null;
+        $vidMedia = $detail['messages'][1]['media'] ?? null;
+        $this->assertSame('image', $imgMedia['kind'] ?? null);
+        $this->assertSame('video', $vidMedia['kind'] ?? null);
+        $this->assertNotEmpty($imgMedia['url'] ?? null);
+
+        // Tampered signature must be rejected with 403
+        $msgId = $detail['messages'][0]['id'];
+        $this->get("/api/support/cases/{$caseId}/messages/{$msgId}/media?expires=" . now()->addHour()->timestamp . '&sig=bad')
+            ->assertForbidden();
+
+        // Valid signed URL streams binary from Meta lookaside CDN
+        Http::fake([
+            'https://graph.facebook.com/v25.0/media_img_999' => Http::response([
+                'url' => 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=media_img_999',
+                'mime_type' => 'image/jpeg',
+                'file_size' => 12,
+            ], 200),
+            'https://lookaside.fbsbx.com/*' => Http::response('FAKEJPEGBYTE', 200, ['Content-Type' => 'image/jpeg']),
+            'https://graph.facebook.com/v25.0/media_vid_888' => Http::response([
+                'url' => 'http://127.0.0.1/internal-ssrf',
+                'mime_type' => 'video/mp4',
+                'file_size' => 12,
+            ], 200),
+        ]);
+
+        $pathAndQuery = parse_url($imgMedia['url'], PHP_URL_PATH) . '?' . parse_url($imgMedia['url'], PHP_URL_QUERY);
+        $res = $this->get($pathAndQuery)->assertOk();
+        $this->assertSame('image/jpeg', $res->headers->get('Content-Type'));
+        $this->assertSame('nosniff', $res->headers->get('X-Content-Type-Options'));
+        $this->assertSame('FAKEJPEGBYTE', $res->getContent());
+
+        // Non-Meta URL returned in metadata is blocked against SSRF (404)
+        $vidPathAndQuery = parse_url($vidMedia['url'], PHP_URL_PATH) . '?' . parse_url($vidMedia['url'], PHP_URL_QUERY);
+        $this->get($vidPathAndQuery)->assertNotFound();
+    }
+
     private function lastBotText(): string
     {
         return DB::table('support_messages')->where('author', 'bot')->latest('id')->value('text');

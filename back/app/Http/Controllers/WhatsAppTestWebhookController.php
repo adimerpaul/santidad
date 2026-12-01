@@ -107,8 +107,9 @@ class WhatsAppTestWebhookController extends Controller
                         $choice
                     ) ? $choice : null;
                     $location = !$fromApp && $type === 'location' ? $this->location($message['location'] ?? null) : null;
-                    $mediaText = !$fromApp ? $this->mediaDescription($type, $message) : null;
-                    if ($mediaText !== null && $choice === null) {
+                    $mediaText = $this->mediaDescription($type, $message);
+                    $mediaPayload = $mediaText !== null ? $this->extractMediaPayload($type, $message) : null;
+                    if (!$fromApp && $mediaText !== null && $choice === null) {
                         $choice = 'support:media:' . $type;
                     }
                     $text = $location !== null
@@ -122,7 +123,7 @@ class WhatsAppTestWebhookController extends Controller
                     }
 
                     $name = $this->customerName((array) ($value['contacts'] ?? []), $contact);
-                    $stored = $this->storeInboxMessage($event, $contact, $name, $text, $message['timestamp'] ?? null, $botEnabled);
+                    $stored = $this->storeInboxMessage($event, $contact, $name, $text, $message['timestamp'] ?? null, $botEnabled, $mediaPayload);
                     if ($stored === null) {
                         continue;
                     }
@@ -185,6 +186,30 @@ class WhatsAppTestWebhookController extends Controller
         };
     }
 
+    private function extractMediaPayload(mixed $type, array $message): ?array
+    {
+        if (!is_string($type) || !in_array($type, ['image', 'audio', 'voice', 'document', 'video'], true)) {
+            return null;
+        }
+        $node = is_array($message[$type] ?? null) ? $message[$type] : [];
+        $mediaId = trim((string) ($node['id'] ?? ''));
+        if (!preg_match('/\A[a-zA-Z0-9_-]{4,128}\z/', $mediaId)) {
+            return null;
+        }
+        $mime = strtolower(trim(explode(';', (string) ($node['mime_type'] ?? ''))[0]));
+        $filename = isset($node['filename']) && is_string($node['filename'])
+            ? mb_substr(preg_replace('/[^\p{L}\p{N}._ -]+/u', '', trim($node['filename'])), 0, 120)
+            : null;
+
+        return array_filter([
+            'kind' => $type === 'voice' ? 'audio' : $type,
+            'id' => $mediaId,
+            'mime' => $mime !== '' ? $mime : null,
+            'filename' => $filename !== '' ? $filename : null,
+            'voice' => ($type === 'voice' || !empty($node['voice'])) ? true : null,
+        ], fn ($v) => $v !== null);
+    }
+
     private function testEvent(string $phoneId, string $kind, mixed $id, \DateTimeInterface $receivedAt): ?array
     {
         if (!is_string($id) || $id === '') {
@@ -211,9 +236,9 @@ class WhatsAppTestWebhookController extends Controller
         return self::UNKNOWN_CONTACT;
     }
 
-    private function storeInboxMessage(array $event, string $contact, string $name, string $text, mixed $timestamp, bool $botEnabled): ?array
+    private function storeInboxMessage(array $event, string $contact, string $name, string $text, mixed $timestamp, bool $botEnabled, ?array $mediaPayload = null): ?array
     {
-        return DB::transaction(function () use ($event, $contact, $name, $text, $timestamp, $botEnabled) {
+        return DB::transaction(function () use ($event, $contact, $name, $text, $timestamp, $botEnabled, $mediaPayload) {
             // El registro del evento y el mensaje se confirman juntos para admitir reintentos de Meta.
             if (!DB::table('whatsapp_test_events')->insertOrIgnore($event)) {
                 $message = SupportMessage::where('whatsapp_event_key', $event['event_key'])->first();
@@ -301,7 +326,11 @@ class WhatsAppTestWebhookController extends Controller
                 $case->whatsapp_handoff_reason = 'El equipo respondió desde WhatsApp Business';
             }
             $case->touch();
-            $message = $case->messages()->make(['author' => $fromApp ? 'whatsapp_app' : 'customer', 'text' => $text]);
+            $attrs = ['author' => $fromApp ? 'whatsapp_app' : 'customer', 'text' => $text];
+            if ($mediaPayload !== null && SupportMessage::hasPayloadColumn()) {
+                $attrs['payload'] = ['media' => $mediaPayload];
+            }
+            $message = $case->messages()->make($attrs);
             $message->whatsapp_event_key = $event['event_key'];
             $message->save();
 

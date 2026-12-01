@@ -179,9 +179,14 @@ class WhatsAppConversation
             if ($picked) {
                 $memory['product_choices'] = [$picked->id];
                 $memory['pending'] = 'presentation';
-                $rememberedBranch = !empty($memory['branch_id']) ? $branches->firstWhere('id', (int) $memory['branch_id']) : null;
+                $rememberedBranch = (!empty($memory['branch_explicit_for_choices']) && !empty($memory['branch_id']))
+                    ? $branches->firstWhere('id', (int) $memory['branch_id'])
+                    : null;
                 $intents = !empty($memory['pending_price']) ? ['disponibilidad', 'precio'] : ['disponibilidad'];
-                return $this->product('1', '1', $rememberedBranch, $memory, $intents, 'automatic');
+                if (!empty($memory['pending_promo'])) {
+                    $intents[] = 'promociones';
+                }
+                return $this->product('1', '1', $rememberedBranch, $memory, array_values(array_unique($intents)), 'automatic');
             }
         }
         $choiceProductBranch = false;
@@ -319,6 +324,7 @@ class WhatsAppConversation
                 $productsRequested = array_values(array_unique([...$productsRequested, 'precio', 'promociones']));
             } else {
                 $memory['pending'] = null;
+                unset($memory['product_id'], $memory['product_choices'], $memory['branch_explicit_for_choices'], $memory['pending_promo']);
                 $promo = $this->promotions->formatReply($branch, $cleanPromoMsg);
                 return $this->result($promo['text'], $memory, $indicator) + [
                     'introduce' => false,
@@ -638,6 +644,13 @@ class WhatsAppConversation
             $memory['pending'] = 'presentation';
             $memory['pending_availability'] = $availability;
             $memory['pending_price'] = $priceRequested;
+            $memory['pending_promo'] = in_array('promociones', $intents, true);
+            $memory['branch_explicit_for_choices'] = $branch !== null;
+            if ($branch === null) {
+                $memory['branch_id'] = null;
+                $memory['branch_confirmed'] = false;
+                unset($memory['product_id']);
+            }
             $plan = $this->result('Encontré estas opciones disponibles. Elige el producto que buscas:', $memory, 'waiting')
                 + ['products' => $memory['product_choices'], 'introduce' => false];
             $plan['reply'][2] = $this->buildProductChoiceInteractive($matches);
@@ -650,6 +663,7 @@ class WhatsAppConversation
         $memory['product_id'] = $product->id;
         $memory['product_choices'] = [];
         $memory['pending'] = null;
+        unset($memory['branch_explicit_for_choices']);
         if ($allBranches && !$priceRequested && !$order) {
             $available = $this->availableBranches($product, $memory['quantity'] ?? 1);
             $only = $available->count() === 1 ? $this->directory->active()->firstWhere('nombre', $available->first()) : null;
@@ -660,10 +674,13 @@ class WhatsAppConversation
                 : 'Por ahora no puedo confirmar disponibilidad en las sucursales.';
             return $this->result("*$product->nombre*\n$details", $memory) + ['products' => [$product->id]];
         }
+        $askedPromo = in_array('promociones', $intents, true)
+            || (bool) preg_match('/\b(promoci(?:on|ones)|promos?|ofertas?|descuentos?|rebajas?)\b/', $normalized);
         if (!$branch && ($order || $availability || $priceRequested)) {
             $memory['pending'] = 'product_branch';
             $memory['pending_availability'] = $availability;
-            $memory['pending_price'] = $priceRequested;
+            $memory['pending_price'] = $priceRequested || $askedPromo;
+            $memory['pending_promo'] = $askedPromo;
             $memory['branch_id'] = null;
             $memory['branch_confirmed'] = false;
 
@@ -671,15 +688,27 @@ class WhatsAppConversation
             $branchesWithStock = $this->directory->active()
                 ->filter(fn (Agencia $b) => $this->catalog->availability($product, $b, $quantity) === true)
                 ->values();
-            $interactive = $this->buildProductBranchInteractive($product, $branchesWithStock, $priceRequested);
+            $interactive = $this->buildProductBranchInteractive($product, $branchesWithStock, $priceRequested || $askedPromo);
+
+            $introText = "¡Con gusto! Encontré *$product->nombre*. ¿En qué sucursal deseas consultar su disponibilidad" . ($priceRequested ? ', precio' : '') . ' y dirección?';
+            if ($askedPromo && ($pricingInfo = $this->catalog->pricingDetails($product))) {
+                if (!empty($pricingInfo['tiene_descuento'])) {
+                    $pctStr = rtrim(rtrim(number_format($pricingInfo['porcentaje'], 2, ',', '.'), '0'), ',');
+                    $promoTag = !empty($pricingInfo['promocion']) ? " (*{$pricingInfo['promocion']}*)" : '';
+                    $introText = "¡Sí! 😊 *{$product->nombre}* cuenta con *{$pctStr}% de descuento*{$promoTag}: de Bs {$pricingInfo['precio_normal_bs']} queda en *Bs {$pricingInfo['precio_final_bs']}*.\n\n¿En qué sucursal deseas consultar su disponibilidad y dirección?";
+                } else {
+                    $introText = "Encontré *{$product->nombre}* (precio en sucursal *Bs {$pricingInfo['precio_final_bs']}*, sin descuento promocional adicional en este momento).\n\n¿En qué sucursal deseas consultar su disponibilidad y dirección?";
+                }
+            }
 
             $plan = $this->result(
-                "¡Con gusto! Encontré *$product->nombre*. ¿En qué sucursal deseas consultar su disponibilidad" . ($priceRequested ? ', precio' : '') . ' y dirección?',
+                $introText,
                 $memory,
                 'waiting'
             ) + [
                 'products' => [$product->id],
                 'preserve_interactive' => true,
+                'skip_ai_rewrite' => $askedPromo,
                 'introduce' => false,
                 'product_image' => $this->catalog->imageUrl($product),
                 'product_image_name' => $this->catalog->imageFilename($product),
@@ -715,18 +744,17 @@ class WhatsAppConversation
                 }
             }
         }
+        $pricingInfo = ($priceRequested && $branch) ? $this->catalog->pricingDetails($product, $branch) : null;
         if ($priceRequested) {
-            $price = $this->catalog->price($product, $branch);
+            $price = $pricingInfo['precio_final_bs'] ?? $this->catalog->price($product, $branch);
             $lines['precio'] = $price ? "Precio en sucursal: Bs $price." : 'El precio se puede consultar con el equipo.';
-            if ((in_array('promociones', $intents, true) || preg_match('/\b(promoci(?:on|ones)|promos?|ofertas?|descuentos?|rebajas?)\b/', $normalized)) && $branch) {
-                $promotion = $this->catalog->promotion($product, $branch);
+            if ($askedPromo && $branch) {
+                $promotion = $pricingInfo['promocion'] ?? $this->catalog->promotion($product, $branch);
                 $lines['promocion'] = $promotion ? "Promoción aplicable: $promotion." : 'Por ahora no tengo una promoción aplicable confirmada.';
             }
         }
-        if ($branch && $availability && !$priceRequested && !$order && count($lines) >= 3 && !$this->catalog->isReference($normalized)) {
-            // Natural complete wording when user picked/confirmed a branch for product availability
-        }
-        if ($isBranchPick && $branch) {
+        $isInteractivePick = $isBranchPick || ($message === '1' && $normalized === '1');
+        if ($isInteractivePick && $branch) {
             $niceLines = ["¡Con gusto! 😊 Te confirmo los datos de *{$product->nombre}* en *{$branchProse}*:"];
             if (isset($lines['existencias'])) {
                 $friendlyStock = match ($confirmed ?? null) {
@@ -744,13 +772,17 @@ class WhatsAppConversation
             if (trim((string) $branch->direccion) !== '') {
                 $niceLines[] = '• *Dirección:* ' . trim((string) $branch->direccion);
             }
-            if (isset($lines['precio'])) {
+            if ($pricingInfo && !empty($pricingInfo['tiene_descuento'])) {
+                $pctStr = rtrim(rtrim(number_format($pricingInfo['porcentaje'], 2, ',', '.'), '0'), ',');
+                $promoNote = !empty($pricingInfo['promocion']) ? " · {$pricingInfo['promocion']}" : '';
+                $niceLines[] = "• *Precio con {$pctStr}% dto.:* *Bs {$pricingInfo['precio_final_bs']}* (antes Bs {$pricingInfo['precio_normal_bs']}{$promoNote})";
+            } elseif (isset($lines['precio'])) {
                 $niceLines[] = "• *Precio:* " . str_replace('Precio en sucursal: ', '', $lines['precio']);
             }
             $niceLines[] = $priceRequested
                 ? '¿Deseas consultar otra sucursal o algún otro producto?'
                 : '¿Te gustaría saber también su precio en esta sucursal o revisar otra?';
-            unset($memory['pending_availability'], $memory['pending_price']);
+            unset($memory['pending_availability'], $memory['pending_price'], $memory['pending_promo']);
             return $this->result(implode("\n", $niceLines), $memory, $indicator) + [
                 'products' => [$product->id],
                 'introduce' => false,
@@ -759,7 +791,7 @@ class WhatsAppConversation
                 'ai_facts' => ['producto' => "Producto: $product->nombre."] + $lines,
             ];
         }
-        unset($memory['pending_availability'], $memory['pending_price']);
+        unset($memory['pending_availability'], $memory['pending_price'], $memory['pending_promo']);
         return $this->result(implode("\n", $lines), $memory, $indicator) + [
             'products' => [$product->id],
             'product_image' => $this->catalog->imageUrl($product),
@@ -1030,6 +1062,7 @@ class WhatsAppConversation
         }
 
         $short = preg_replace([
+            '/\b(\d+)\s*(ML|MG|GR|G)\b/iu',
             '/\bCOMPRIMIDOS?\b/iu',
             '/\bCAPSULAS?\b/iu',
             '/\bAMPOLLAS?\b/iu',
@@ -1040,10 +1073,10 @@ class WhatsAppConversation
             '/\bGOTAS?\b/iu',
             '/\bCREMAS?\b/iu',
             '/\bPOMADAS?\b/iu',
-            '/\bX\s+(?=(?:COMP|CAPS|AMP|TAB|SUSP|JBE|SOB|GTS|CREM|POM)\b)/iu',
+            '/\bX\s+(?=(?:\d+(?:ML|MG|GR|G)|COMP|CAPS|AMP|TAB|SUSP|JBE|SOB|GTS|CREM|POM)\b)/iu',
             '/\s+/u',
         ], [
-            'COMP.', 'CAPS.', 'AMP.', 'TAB.', 'SUSP.', 'JBE.', 'SOB.', 'GTS.', 'CREM.', 'POM.', '', ' ',
+            '$1$2', 'COMP.', 'CAPS.', 'AMP.', 'TAB.', 'SUSP.', 'JBE.', 'SOB.', 'GTS.', 'CREM.', 'POM.', '', ' ',
         ], $clean);
         $short = trim((string) $short);
         if (mb_strlen($short) <= 24) {

@@ -60,4 +60,95 @@ class WhatsAppTestReplies
 
         return [$response->clientError() && $response->status() !== 408 ? 'failed' : 'unknown', null, $diagnostic];
     }
+
+    public function fetchMedia(string $mediaId): ?array
+    {
+        if (!$this->isConfigured() || !preg_match('/\A[a-zA-Z0-9_-]{4,128}\z/', $mediaId)) {
+            return null;
+        }
+
+        $version = config('services.whatsapp_webhook.graph_version');
+        $token = (string) config('services.whatsapp_webhook.access_token');
+        $metaUrl = 'https://graph.facebook.com/' . $version . '/' . $mediaId;
+
+        try {
+            $metaRes = Http::withToken($token)
+                ->withoutRedirecting()
+                ->connectTimeout(4)
+                ->timeout(10)
+                ->get($metaUrl);
+        } catch (ConnectionException) {
+            return null;
+        }
+
+        if (!$metaRes->successful()) {
+            return null;
+        }
+
+        $downloadUrl = (string) $metaRes->json('url', '');
+        $declaredMime = strtolower(trim(explode(';', (string) $metaRes->json('mime_type', ''))[0]));
+        $fileSize = (int) $metaRes->json('file_size', 0);
+        $maxBytes = 25 * 1024 * 1024;
+
+        if ($fileSize > $maxBytes || !$this->isAllowedMetaMediaUrl($downloadUrl)) {
+            return null;
+        }
+
+        try {
+            $binRes = Http::withToken($token)
+                ->withHeaders(['User-Agent' => 'curl/8.5.0'])
+                ->withoutRedirecting()
+                ->connectTimeout(5)
+                ->timeout(25)
+                ->get($downloadUrl);
+
+            if (in_array($binRes->status(), [301, 302, 303, 307, 308], true)) {
+                $redirectUrl = (string) $binRes->header('Location');
+                if (!$this->isAllowedMetaMediaUrl($redirectUrl)) {
+                    return null;
+                }
+                $binRes = Http::withHeaders(['User-Agent' => 'curl/8.5.0'])
+                    ->withoutRedirecting()
+                    ->connectTimeout(5)
+                    ->timeout(25)
+                    ->get($redirectUrl);
+            }
+        } catch (ConnectionException) {
+            return null;
+        }
+
+        if (!$binRes->successful()) {
+            return null;
+        }
+
+        $body = $binRes->body();
+        if ($body === '' || strlen($body) > $maxBytes) {
+            return null;
+        }
+
+        $headerMime = strtolower(trim(explode(';', (string) $binRes->header('Content-Type'))[0]));
+        $mime = $declaredMime !== '' ? $declaredMime : ($headerMime !== '' ? $headerMime : 'application/octet-stream');
+
+        return [
+            'body' => $body,
+            'mime_type' => $mime,
+        ];
+    }
+
+    private function isAllowedMetaMediaUrl(string $url): bool
+    {
+        if (!str_starts_with($url, 'https://') || !filter_var($url, FILTER_VALIDATE_URL)) {
+            return false;
+        }
+        $parts = parse_url($url);
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        $port = $parts['port'] ?? null;
+
+        if ($scheme !== 'https' || ($port !== null && (int) $port !== 443)) {
+            return false;
+        }
+
+        return (bool) preg_match('/\A(?:[a-z0-9-]+\.)*(?:fbsbx\.com|fbcdn\.net|whatsapp\.net|facebook\.com)\z/', $host);
+    }
 }

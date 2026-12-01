@@ -160,7 +160,7 @@ class WhatsAppAiToolkit
     private function package(?array $plan, array $toolResults, array $grounding, array $topics, ?array $verifiedSummary = null): array
     {
         $isHuman = !$plan || ($plan['indicator'] ?? null) === 'human';
-        $isInteractive = !empty($plan['reply'][2]) && empty($plan['preserve_interactive']);
+        $isInteractive = (!empty($plan['reply'][2]) && empty($plan['preserve_interactive'])) || !empty($plan['skip_ai_rewrite']);
         $legacyFacts = WhatsAppAiDraft::facts($plan);
 
         return [
@@ -241,11 +241,13 @@ class WhatsAppAiToolkit
         $step = 'conversation';
         $interactive = null;
         $preserveInteractive = false;
+        $skipAiRewrite = false;
         $products = [];
         $productImage = null;
         $productImageName = null;
         $aiPromotions = null;
         $explicitIntents = [];
+        $hasProductCall = collect($toolCalls)->contains(fn ($c) => ($c['name'] ?? '') === 'consultar_productos');
 
         foreach ($toolCalls as $call) {
             $name = (string) ($call['name'] ?? '');
@@ -264,6 +266,9 @@ class WhatsAppAiToolkit
                     $interactive = $res['interactive'];
                     $preserveInteractive = true;
                 }
+                if (!empty($res['skip_ai_rewrite'])) {
+                    $skipAiRewrite = true;
+                }
                 if (($res['indicator'] ?? 'automatic') === 'waiting') {
                     $indicator = 'waiting';
                 }
@@ -279,11 +284,46 @@ class WhatsAppAiToolkit
                 $explicitIntents = array_merge($explicitIntents, $res['intents'] ?? ['horario']);
             } elseif ($name === 'consultar_promociones') {
                 $branch = $this->resolveToolBranch($cleanMessage, $normalizedRaw, $args, $branches, $memory, true);
-                $promoQuery = trim((string) ($args['busqueda'] ?? '')) ?: ($branch ? $this->directory->withoutBranch($cleanMessage, $branch) : $cleanMessage);
-                $promo = $this->promotions->formatReply($branch, $promoQuery);
-                $aiPromotions = $promo['promotions'];
-                $fallbackParts[] = $promo['text'];
-                $explicitIntents[] = 'promociones';
+                $cleanPromoMsg = $branch ? $this->directory->withoutBranch($cleanMessage, $branch) : $cleanMessage;
+                if (!$hasProductCall && ($this->catalog->search($cleanPromoMsg)->isNotEmpty() || $this->catalog->hasRestrictedMatch($cleanPromoMsg))) {
+                    $res = $this->runProductTool(
+                        $cleanMessage,
+                        $normalizedRaw,
+                        array_values(array_unique([...$localIntents, 'disponibilidad', 'precio', 'promociones'])),
+                        ['busqueda' => $cleanPromoMsg, 'incluir_precio' => true],
+                        $branches,
+                        $memory
+                    );
+                    if (!empty($res['handoff'])) {
+                        return $res['plan'];
+                    }
+                    $memory = $res['memory'];
+                    $products = array_values(array_unique([...$products, ...($res['products'] ?? [])]));
+                    $productImage = $res['product_image'] ?? $productImage;
+                    $productImageName = $res['product_image_name'] ?? $productImageName;
+                    if (!empty($res['interactive'])) {
+                        $interactive = $res['interactive'];
+                        $preserveInteractive = true;
+                    }
+                    if (!empty($res['skip_ai_rewrite'])) {
+                        $skipAiRewrite = true;
+                    }
+                    if (($res['indicator'] ?? 'automatic') === 'waiting') {
+                        $indicator = 'waiting';
+                    }
+                    $fallbackParts[] = $res['text'];
+                    $explicitIntents = array_merge($explicitIntents, $res['intents'] ?? ['disponibilidad', 'precio', 'promociones']);
+                } else {
+                    if (!$hasProductCall && !preg_match('/\b(ese|esa|este|esta)\b/', $normalizedRaw)) {
+                        unset($memory['product_id'], $memory['product_choices'], $memory['branch_explicit_for_choices'], $memory['pending_promo']);
+                        $memory['pending'] = null;
+                    }
+                    $promoQuery = trim((string) ($args['busqueda'] ?? '')) ?: $cleanPromoMsg;
+                    $promo = $this->promotions->formatReply($branch, $promoQuery);
+                    $aiPromotions = $promo['promotions'];
+                    $fallbackParts[] = $promo['text'];
+                    $explicitIntents[] = 'promociones';
+                }
             } elseif ($name === 'consultar_servicios') {
                 $tipo = (string) ($args['tipo'] ?? 'todos');
                 $asksInvoice = $tipo === 'facturacion' || (bool) preg_match('/\b(factura[sn]?|nit)\b/', $normalizedRaw);
@@ -322,6 +362,7 @@ class WhatsAppAiToolkit
             'introduce' => false,
             'products' => $products,
             'preserve_interactive' => $preserveInteractive,
+            'skip_ai_rewrite' => $skipAiRewrite,
             'product_image' => $productImage,
             'product_image_name' => $productImageName,
             ...($aiPromotions !== null ? ['ai_promotions' => $aiPromotions] : []),
@@ -388,10 +429,22 @@ class WhatsAppAiToolkit
         }
 
         if ($matches->count() > 1) {
+            $explicitBranchInMsg = $branch !== null && (
+                $this->directory->match($cleanMessage, $branches)->isNotEmpty()
+                || $this->branchHintInMessage($normalizedRaw, $branch)
+                || (bool) preg_match('/\b(ahi|alli|esa|ese|misma|mismo|sucursal)\b/', $normalizedRaw)
+            );
             $memory['product_choices'] = $matches->pluck('id')->all();
             $memory['pending'] = 'presentation';
             $memory['pending_availability'] = true;
             $memory['pending_price'] = in_array('precio', $localIntents, true) || !empty($args['incluir_precio']);
+            $memory['pending_promo'] = in_array('promociones', $localIntents, true);
+            $memory['branch_explicit_for_choices'] = $explicitBranchInMsg;
+            if (!$explicitBranchInMsg) {
+                $memory['branch_id'] = null;
+                $memory['branch_confirmed'] = false;
+                unset($memory['product_id']);
+            }
             return [
                 'memory' => $memory,
                 'indicator' => 'waiting',
@@ -411,6 +464,7 @@ class WhatsAppAiToolkit
         $memory['product_id'] = $product->id;
         $memory['product_choices'] = [];
         $memory['pending'] = null;
+        unset($memory['branch_explicit_for_choices']);
 
         // Re-check branch stickiness now that we know which product was matched
         if ($branch && $this->directory->match($cleanMessage, $branches)->isEmpty() && !$this->branchHintInMessage($normalizedRaw, $branch)) {
@@ -468,21 +522,36 @@ class WhatsAppAiToolkit
                 ];
             }
 
+            $askedPromoOnProduct = in_array('promociones', $localIntents, true)
+                || (bool) preg_match('/\b(promoci(?:on|ones)|promos?|ofertas?|descuentos?|rebajas?)\b/', $normalizedRaw);
             $memory['pending'] = 'product_branch';
             $memory['pending_availability'] = true;
-            $memory['pending_price'] = $priceAsked;
+            $memory['pending_price'] = $priceAsked || $askedPromoOnProduct;
+            $memory['pending_promo'] = $askedPromoOnProduct;
             $memory['branch_id'] = null;
             $memory['branch_confirmed'] = false;
+
+            $introText = "¡Con gusto! Encontré *$product->nombre*. ¿En qué sucursal deseas consultar su disponibilidad" . ($priceAsked ? ', precio' : '') . ' y dirección?';
+            if ($askedPromoOnProduct && ($pricingInfo = $this->catalog->pricingDetails($product))) {
+                if (!empty($pricingInfo['tiene_descuento'])) {
+                    $pctStr = rtrim(rtrim(number_format($pricingInfo['porcentaje'], 2, ',', '.'), '0'), ',');
+                    $promoTag = !empty($pricingInfo['promocion']) ? " (*{$pricingInfo['promocion']}*)" : '';
+                    $introText = "¡Sí! 😊 *{$product->nombre}* cuenta con *{$pctStr}% de descuento*{$promoTag}: de Bs {$pricingInfo['precio_normal_bs']} queda en *Bs {$pricingInfo['precio_final_bs']}*.\n\n¿En qué sucursal deseas consultar su disponibilidad y dirección?";
+                } else {
+                    $introText = "Encontré *{$product->nombre}* (precio en sucursal *Bs {$pricingInfo['precio_final_bs']}*, sin descuento promocional adicional en este momento).\n\n¿En qué sucursal deseas consultar su disponibilidad y dirección?";
+                }
+            }
 
             return [
                 'memory' => $memory,
                 'indicator' => 'waiting',
-                'text' => "¡Con gusto! Encontré *$product->nombre*. ¿En qué sucursal deseas consultar su disponibilidad" . ($priceAsked ? ', precio' : '') . ' y dirección?',
-                'interactive' => $this->conversation->buildProductBranchInteractive($product, $branchesWithStock, $priceAsked),
+                'text' => $introText,
+                'interactive' => $this->conversation->buildProductBranchInteractive($product, $branchesWithStock, $priceAsked || $askedPromoOnProduct),
+                'skip_ai_rewrite' => $askedPromoOnProduct,
                 'products' => [$product->id],
                 'product_image' => $this->catalog->imageUrl($product),
                 'product_image_name' => $this->catalog->imageFilename($product),
-                'intents' => $intentsOut,
+                'intents' => $askedPromoOnProduct ? array_values(array_unique([...$intentsOut, 'promociones'])) : $intentsOut,
             ];
         }
 
@@ -1015,9 +1084,11 @@ class WhatsAppAiToolkit
                 ->values()
                 ->all()
             : [];
-        $priceValue = $priceAsked ? $this->catalog->priceValue($product, $branch) : null;
-        $priceFormatted = $priceAsked ? $this->catalog->price($product, $branch) : null;
-        $promoLabel = ($priceAsked && $priceValue !== null) ? $this->catalog->promotion($product, $branch) : null;
+        $pricingDetails = $priceAsked ? $this->catalog->pricingDetails($product, $branch) : null;
+        $priceValue = $pricingDetails['precio_final_num'] ?? ($priceAsked ? $this->catalog->priceValue($product, $branch) : null);
+        $priceFormatted = $pricingDetails['precio_final_bs'] ?? ($priceAsked ? $this->catalog->price($product, $branch) : null);
+        $promoLabel = $pricingDetails['promocion'] ?? (($priceAsked && $priceValue !== null) ? $this->catalog->promotion($product, $branch) : null);
+        $hasDiscount = !empty($pricingDetails['tiene_descuento']);
 
         return $otcFlag + [
             'encontrado' => true,
@@ -1032,6 +1103,10 @@ class WhatsAppAiToolkit
             'canal_precios_habilitado' => config('services.whatsapp_webhook.catalog_price_channel') === 'physical',
             'precio_bs' => $priceFormatted,
             'precio_numerico' => $priceValue,
+            'tiene_descuento' => $hasDiscount,
+            'descuento_porcentaje' => $hasDiscount ? $pricingDetails['porcentaje'] : null,
+            'precio_normal_bs' => $hasDiscount ? $pricingDetails['precio_normal_bs'] : null,
+            'precio_normal_numerico' => $hasDiscount ? $pricingDetails['precio_normal_num'] : null,
             'promocion_aplicable' => $promoLabel,
         ];
     }
@@ -1241,9 +1316,15 @@ class WhatsAppAiToolkit
             if (isset($prod['precio_numerico']) && is_numeric($prod['precio_numerico'])) {
                 $grounding['price_allowed'] = true;
                 $grounding['prices'][] = round((float) $prod['precio_numerico'], 2);
+                if (isset($prod['precio_normal_numerico']) && is_numeric($prod['precio_normal_numerico'])) {
+                    $grounding['prices'][] = round((float) $prod['precio_normal_numerico'], 2);
+                }
                 if (!empty($prod['precio_solicitado'])) {
                     $grounding['requires_price_bs'] = true;
                 }
+            }
+            if (isset($prod['descuento_porcentaje']) && is_numeric($prod['descuento_porcentaje']) && (float) $prod['descuento_porcentaje'] > 0) {
+                $grounding['percentages'][] = round((float) $prod['descuento_porcentaje'], 2);
             }
             if (!empty($prod['promocion_aplicable']) && preg_match_all('/(\d+(?:[.,]\d{1,2})?)\s*%/', (string) $prod['promocion_aplicable'], $pm)) {
                 foreach ($pm[1] as $p) {

@@ -55,6 +55,7 @@ class WhatsAppProductCatalog
         $sqlTerms = array_slice($distinctiveTerms ?: $wordTerms, 0, 4);
 
         $scores = [];
+        $distinctiveCounts = [];
         $hasCat = Schema::hasTable('categories') && Schema::hasColumn('products', 'category_id');
         $hasSub = Schema::hasTable('subcategories') && Schema::hasColumn('products', 'subcategory_id');
         $query = $this->policy->candidates()->select('products.id', 'products.nombre', 'products.marca', 'products.nombreComun');
@@ -101,6 +102,7 @@ class WhatsAppProductCatalog
             $score = 0;
             $strong = false;
             $distinctiveMatched = false;
+            $distCount = 0;
             foreach ($terms as $term) {
                 $isDistinctive = !ctype_digit($term)
                     && !preg_match('/^\d+(?:ml|g|gr|mg)$/', $term)
@@ -113,7 +115,10 @@ class WhatsAppProductCatalog
                 ) {
                     $score += $isDistinctive ? 5 : 3;
                     $strong = $strong || !ctype_digit($term);
-                    $distinctiveMatched = $distinctiveMatched || $isDistinctive;
+                    if ($isDistinctive) {
+                        $distinctiveMatched = true;
+                        $distCount++;
+                    }
                     continue;
                 }
                 if (preg_match('/^\d+(?:ml|g|gr|mg)?$/', $term)) {
@@ -124,7 +129,10 @@ class WhatsAppProductCatalog
                 } elseif (strlen($term) >= 5 && array_filter($words, fn ($word) => $this->isTypoMatch($term, $word))) {
                     $score += $isDistinctive ? 4 : 2;
                     $strong = true;
-                    $distinctiveMatched = $distinctiveMatched || $isDistinctive;
+                    if ($isDistinctive) {
+                        $distinctiveMatched = true;
+                        $distCount++;
+                    }
                 }
             }
             if ($distinctiveTerms && !$distinctiveMatched) {
@@ -132,6 +140,17 @@ class WhatsAppProductCatalog
             }
             if ($strong && $score >= max(3, count($terms) * 2)) {
                 $scores[$candidate->id] = $score;
+                $distinctiveCounts[$candidate->id] = $distCount;
+            }
+        }
+        if (count($distinctiveTerms) >= 2 && $distinctiveCounts) {
+            $maxDist = max($distinctiveCounts);
+            if ($maxDist >= 2) {
+                foreach (array_keys($scores) as $candId) {
+                    if (($distinctiveCounts[$candId] ?? 0) < $maxDist) {
+                        unset($scores[$candId]);
+                    }
+                }
             }
         }
         arsort($scores);
@@ -356,16 +375,55 @@ class WhatsAppProductCatalog
         }
     }
 
-    public function promotion(Product $product, Agencia $branch): ?string
+    public function promotion(Product $product, ?Agencia $branch = null): ?string
     {
-        if ($this->priceValue($product, $branch) === null) {
+        $details = $this->pricingDetails($product, $branch);
+
+        return $details['promocion'] ?? null;
+    }
+
+    public function pricingDetails(Product $product, ?Agencia $branch = null): ?array
+    {
+        if (config('services.whatsapp_webhook.catalog_price_channel') !== 'physical' || !is_numeric($product->precio) || $product->precio <= 0) {
             return null;
         }
         try {
-            $details = $this->pricing->resolve($product, 'physical', $branch->id);
-            return !empty($details['promocion_nombre']) ? mb_substr($details['promocion_nombre'], 0, 120) : null;
+            $resolved = $this->pricing->resolve($product, 'physical', $branch?->id);
+            $finalNum = is_numeric($resolved['precio_venta'] ?? null) && $resolved['precio_venta'] > 0
+                ? (float) $resolved['precio_venta']
+                : null;
+            if ($finalNum === null) {
+                return null;
+            }
+            $origNum = is_numeric($resolved['precio_original'] ?? null) && $resolved['precio_original'] > 0
+                ? (float) $resolved['precio_original']
+                : $finalNum;
+            $pct = round((float) ($resolved['porcentaje'] ?? 0), 2);
+            $hasDiscount = $pct > 0 && $origNum > $finalNum + 0.009;
+            $promoName = !empty($resolved['promocion_etiqueta'])
+                ? mb_substr((string) $resolved['promocion_etiqueta'], 0, 120)
+                : (!empty($resolved['promocion_nombre']) ? mb_substr((string) $resolved['promocion_nombre'], 0, 120) : null);
+
+            return [
+                'precio_final_num' => $finalNum,
+                'precio_final_bs' => number_format($finalNum, 2, ',', '.'),
+                'precio_normal_num' => $origNum,
+                'precio_normal_bs' => number_format($origNum, 2, ',', '.'),
+                'tiene_descuento' => $hasDiscount,
+                'porcentaje' => $hasDiscount ? $pct : 0.0,
+                'promocion' => $hasDiscount ? $promoName : null,
+            ];
         } catch (\Illuminate\Database\QueryException) {
-            return null;
+            $base = round((float) $product->precio, 2);
+            return [
+                'precio_final_num' => $base,
+                'precio_final_bs' => number_format($base, 2, ',', '.'),
+                'precio_normal_num' => $base,
+                'precio_normal_bs' => number_format($base, 2, ',', '.'),
+                'tiene_descuento' => false,
+                'porcentaje' => 0.0,
+                'promocion' => null,
+            ];
         }
     }
 
