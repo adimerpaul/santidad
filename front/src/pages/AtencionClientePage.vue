@@ -142,8 +142,8 @@
                 <span v-else class="tag-chip" :class="`tag-source-${chat.source}`">
                   {{ sources[chat.source]?.short || sources[chat.source]?.label }}
                 </span>
-                <span v-if="isAdmin && !demo && !chat.branch_id" class="tag-chip tag-unassigned">
-                  Por designar
+                <span v-if="isAdmin && !demo && !chat.branch_id" class="tag-chip" :class="chat.status === 'open' && chat.mode === 'manual' ? 'tag-branch' : 'tag-unassigned'">
+                  {{ chat.status === 'open' && chat.mode === 'manual' ? 'Admin' : 'Por designar' }}
                 </span>
                 <span v-else-if="isAdmin && chat.branch && chat.branch !== 'Sin asignar'" class="tag-chip tag-branch">
                   {{ chat.branch_label || shortBranch(chat.branch) }}
@@ -189,9 +189,9 @@
               <span class="tag-chip" :class="`tag-source-${selected.source}`">
                 <q-icon :name="sources[selected.source].icon" size="12px" />{{ sources[selected.source].label }}
               </span>
-              <span class="tag-chip" :class="!demo && !selected.branch_id ? 'tag-unassigned' : 'tag-branch'">
-                <q-icon :name="!demo && !selected.branch_id ? 'alt_route' : 'storefront'" size="12px" />
-                {{ !demo && !selected.branch_id ? 'Sin sucursal designada' : (selected.branch_label || selected.branch) }}
+              <span class="tag-chip" :class="!demo && !selected.branch_id ? (selected.status === 'open' && selected.mode === 'manual' ? 'tag-branch' : 'tag-unassigned') : 'tag-branch'">
+                <q-icon :name="!demo && !selected.branch_id ? (selected.status === 'open' && selected.mode === 'manual' ? 'admin_panel_settings' : 'alt_route') : 'storefront'" size="12px" />
+                {{ !demo && !selected.branch_id ? (selected.status === 'open' && selected.mode === 'manual' ? 'Atención Admin' : 'Sin sucursal designada') : (selected.branch_label || selected.branch) }}
                 <q-tooltip v-if="selected.branch_address">📍 {{ selected.branch_address }}</q-tooltip>
               </span>
             </div>
@@ -199,7 +199,20 @@
 
           <div class="chat-actions">
             <q-btn
-              v-if="selected.status !== 'resolved' && (demo || selected.mode === 'bot' || selected.branch_id)"
+              v-if="needsAdminClaim"
+              unelevated
+              no-caps
+              dense
+              color="teal-8"
+              text-color="white"
+              icon="person"
+              label="Atender yo"
+              class="action-btn"
+              :disable="busy"
+              @click="claimAsAdmin"
+            />
+            <q-btn
+              v-if="selected.status !== 'resolved' && (demo || isAdmin || selected.mode === 'bot' || selected.branch_id)"
               unelevated
               no-caps
               dense
@@ -271,8 +284,20 @@
             {{ assistantIndicator }}
           </q-badge>
 
+          <q-btn
+            v-if="needsAdminClaim"
+            unelevated
+            dense
+            no-caps
+            color="teal-8"
+            icon="person"
+            label="Atender yo (Admin)"
+            :disable="busy"
+            @click="claimAsAdmin"
+          />
+
           <form
-            v-if="!demo && isAdmin && !selected.branch_id && branches.length"
+            v-if="!demo && isAdmin && !selected.branch_id && selected.status !== 'resolved' && branches.length"
             class="quick-assign"
             @submit.prevent="assignBranch"
           >
@@ -450,6 +475,7 @@
 
           <div class="composer-input-row">
             <q-input
+              ref="composerInput"
               v-model="draft"
               outlined
               dense
@@ -648,6 +674,7 @@ const replyAttempts = new Map()
 const composeKind = ref('reply')
 const detailsOpen = ref(false)
 const messageList = ref(null)
+const composerInput = ref(null)
 const hiddenImages = ref({})
 const zoomedImage = ref('')
 const zoomOpen = computed({
@@ -760,26 +787,30 @@ function messageStatus (message) {
 
 const draftKey = computed(() => `${selectedId.value}:${composeKind.value}`)
 const draft = computed({ get: () => drafts.value[draftKey.value] || '', set: value => { drafts.value[draftKey.value] = value } })
+const needsAdminClaim = computed(() => !demo.value && isAdmin.value && !selected.value?.branch_id &&
+  selected.value?.status === 'pending' && selected.value?.mode === 'manual')
 const canCompose = computed(() => !busy.value && selected.value && selected.value.status !== 'resolved' &&
-  (composeKind.value === 'note' || (selected.value.mode === 'manual' && (demo.value || selected.value.branch_id))))
+  (composeKind.value === 'note' || (selected.value.mode === 'manual' && (demo.value || isAdmin.value || Boolean(selected.value.branch_id)))))
 
 const modeBarClass = computed(() => {
   if (selected.value?.status === 'resolved') return 'mode-resolved'
-  if (!demo.value && !selected.value?.branch_id) return 'mode-unassigned'
   if (selected.value?.mode === 'bot') return 'mode-bot'
+  if (!demo.value && !selected.value?.branch_id && selected.value?.status === 'pending') return 'mode-unassigned'
   return 'mode-manual'
 })
 
 const modeBarIcon = computed(() => {
   if (selected.value?.status === 'resolved') return 'task_alt'
-  if (!demo.value && !selected.value?.branch_id) return 'alt_route'
-  return selected.value?.mode === 'bot' ? 'smart_toy' : 'support_agent'
+  if (selected.value?.mode === 'bot') return 'smart_toy'
+  if (!demo.value && !selected.value?.branch_id && selected.value?.status === 'pending') return 'alt_route'
+  return 'support_agent'
 })
 
 const modeTitle = computed(() => {
   if (selected.value?.status === 'resolved') return 'Atención resuelta'
   if (selected.value?.mode === 'bot' && selected.value.bot_enabled) return 'Bot / IA activa'
-  if (!demo.value && !selected.value?.branch_id) return 'Pendiente de designación'
+  if (!demo.value && !selected.value?.branch_id && selected.value?.status === 'pending') return 'Pendiente de atención'
+  if (!demo.value && !selected.value?.branch_id) return 'Atención de Administración'
   if (selected.value?.mode === 'bot') return demo.value ? 'Modo bot · simulación' : 'Modo bot guardado'
   return 'Atención del personal'
 })
@@ -800,7 +831,8 @@ const modeHint = computed(() => {
   if (selected.value?.status === 'resolved') return 'Reabre el caso si necesitas continuar.'
   if (selected.value?.bot_handoff_reason) return selected.value.bot_handoff_reason
   if (selected.value?.mode === 'bot' && selected.value.bot_enabled) return 'Responde automáticamente. Pulsa «Atender yo» para intervenir.'
-  if (!demo.value && !selected.value?.branch_id) return 'Designa una sucursal para derivar esta conversación.'
+  if (!demo.value && !selected.value?.branch_id && selected.value?.status === 'pending') return 'Puedes responder directo como Admin o designar una sucursal.'
+  if (!demo.value && !selected.value?.branch_id) return 'Solo visible para Administración hasta que designes una sucursal.'
   if (selected.value?.mode === 'bot') return demo.value ? 'Pulsa «Atender yo» para responder manualmente.' : 'Pasa a modo manual para responder.'
   return demo.value ? 'Escribe para simular tu respuesta.' : 'Listo para responder al cliente.'
 })
@@ -808,8 +840,10 @@ const modeHint = computed(() => {
 const placeholder = computed(() => {
   if (selected.value?.status === 'resolved') return 'Reabre la atención para escribir…'
   if (composeKind.value === 'note') return 'Escribe una nota interna para el equipo… (Ctrl + Enter)'
-  if (!demo.value && !selected.value?.branch_id) return 'Primero designa una sucursal arriba para habilitar la respuesta…'
-  return selected.value?.mode === 'bot' ? 'Pulsa «Atender yo» arriba para escribir al cliente…' : 'Escribe tu mensaje para el cliente… (Ctrl + Enter para enviar)'
+  if (!demo.value && !selected.value?.branch_id && !isAdmin.value) return 'Primero designa una sucursal arriba para habilitar la respuesta…'
+  if (selected.value?.mode === 'bot') return 'Pulsa «Atender yo» arriba para escribir al cliente…'
+  if (!demo.value && !selected.value?.branch_id && isAdmin.value) return 'Escribe tu respuesta como Administrador (o designa una sucursal arriba)…'
+  return 'Escribe tu mensaje para el cliente… (Ctrl + Enter para enviar)'
 })
 
 const normalize = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
@@ -1067,12 +1101,31 @@ function append (chat, author, text) {
   chat.messages.push({ id: `${chat.id}-${chat.messages.length}-${Date.now()}`, author, text, at: Date.now() })
 }
 
+function claimAsAdmin () {
+  const chat = selected.value
+  if (!chat || demo.value || chat.status === 'resolved') return
+  runAction(() => api.patch(`support/cases/${chat.id}`, { action: 'manual' }), async data => {
+    if (selectedId.value === chat.id) {
+      setDetail(data)
+      await nextTick()
+      composerInput.value?.focus()
+    }
+  })
+}
+
 function toggleMode () {
   const chat = selected.value
   if (!chat || chat.status === 'resolved') return
   if (!demo.value) {
-    if (chat.mode === 'bot') changeState('manual', chat.id)
-    else {
+    if (chat.mode === 'bot') {
+      runAction(() => api.patch(`support/cases/${chat.id}`, { action: 'manual' }), async data => {
+        if (selectedId.value === chat.id) {
+          setDetail(data)
+          await nextTick()
+          composerInput.value?.focus()
+        }
+      })
+    } else {
       const enabled = chat.bot_enabled
       $q.dialog({
         title: enabled ? 'Activar bot de WhatsApp' : 'Elegir modo bot',

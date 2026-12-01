@@ -121,13 +121,22 @@ class SupportCaseController extends Controller
     public function addMessage(Request $request, int $id)
     {
         $data = $request->validate(['author' => 'required|in:note,agent', 'text' => 'required|string|max:2000']);
-        $message = DB::transaction(function () use ($request, $id, $data) {
+        $isAdmin = $this->isAdmin($request);
+        $message = DB::transaction(function () use ($request, $id, $data, $isAdmin) {
             $case = $this->lockedCase($request, $id);
             abort_if($case->status === 'resolved', 422, 'Reabre el caso antes de agregar un mensaje.');
-            abort_if($data['author'] === 'agent' && ($case->mode !== 'manual' || !$case->agencia_id), 422,
-                'Asigna una sucursal y activa la atención manual para guardar una respuesta.');
-            if ($case->status === 'pending' && $data['author'] === 'agent') {
-                $case->status = 'open';
+            abort_if($data['author'] === 'agent' && ($case->mode !== 'manual' || (!$case->agencia_id && !$isAdmin)), 422,
+                'Activa la atención manual para guardar una respuesta.');
+            if ($data['author'] === 'agent') {
+                if ($case->status === 'pending') {
+                    $case->status = 'open';
+                }
+                if (!$case->agencia_id && $case->whatsapp_handoff_reason) {
+                    $case->whatsapp_handoff_reason = null;
+                }
+                if ($case->isDirty()) {
+                    $case->save();
+                }
             }
             $case->touch();
 
@@ -140,7 +149,8 @@ class SupportCaseController extends Controller
     public function sendWhatsAppReply(Request $request, int $id, WhatsAppTestReplies $whatsapp, SupportRealtime $realtime)
     {
         $data = $request->validate(['text' => 'required|string|max:2000', 'request_id' => 'required|uuid']);
-        [$reply, $recipient] = DB::transaction(function () use ($request, $id, $data, $whatsapp) {
+        $isAdmin = $this->isAdmin($request);
+        [$reply, $recipient] = DB::transaction(function () use ($request, $id, $data, $whatsapp, $isAdmin) {
             $case = $this->lockedCase($request, $id);
             abort_unless($case->source === 'whatsapp', 422, 'Esta conversación no pertenece a WhatsApp.');
             $existing = $case->messages()->where('whatsapp_send_key', $data['request_id'])->first();
@@ -149,8 +159,8 @@ class SupportCaseController extends Controller
                 return [$existing, null];
             }
 
-            abort_unless($case->agencia_id && $case->mode === 'manual' && $case->status !== 'resolved', 422,
-                'Asigna la conversación a una sucursal y abre la atención manual para responder.');
+            abort_unless(($case->agencia_id || $isAdmin) && $case->mode === 'manual' && $case->status !== 'resolved', 422,
+                'Activa la atención manual para responder.');
             abort_unless($whatsapp->isConfigured(), 503, 'Falta configurar el token de envío de WhatsApp de prueba.');
             abort_unless($case->whatsapp_phone_id === $whatsapp->phoneId() && $case->whatsapp_recipient &&
                 $case->whatsapp_last_inbound > now()->timestamp - 86400, 422,
@@ -178,8 +188,16 @@ class SupportCaseController extends Controller
             $reply->whatsapp_state = $state;
             $reply->whatsapp_message_id = $messageId;
             $reply->save();
-            if ($state === 'accepted' && $case->status === 'pending') {
-                $case->status = 'open';
+            if ($state === 'accepted') {
+                if ($case->status === 'pending') {
+                    $case->status = 'open';
+                }
+                if (!$case->agencia_id && $case->whatsapp_handoff_reason) {
+                    $case->whatsapp_handoff_reason = null;
+                }
+                if ($case->isDirty()) {
+                    $case->save();
+                }
             }
             $case->touch();
 
@@ -212,11 +230,12 @@ class SupportCaseController extends Controller
     public function update(Request $request, int $id)
     {
         $data = $request->validate(['action' => 'required|in:manual,bot,resolve,reopen']);
-        DB::transaction(function () use ($request, $id, $data) {
+        $isAdmin = $this->isAdmin($request);
+        DB::transaction(function () use ($request, $id, $data, $isAdmin) {
             $case = $this->lockedCase($request, $id);
             $action = $data['action'];
             if ($action === 'bot') {
-                abort_if(!$case->agencia_id || $case->status === 'resolved', 422, 'Asigna una sucursal y abre el caso primero.');
+                abort_if((!$case->agencia_id && !$isAdmin) || $case->status === 'resolved', 422, 'Asigna una sucursal y abre el caso primero.');
             }
             if ($action === 'manual') {
                 abort_if($case->status === 'resolved', 422, 'Reabre el caso primero.');
@@ -224,8 +243,9 @@ class SupportCaseController extends Controller
             if ($action === 'reopen' && $case->status !== 'resolved') {
                 return;
             }
+            $wasPendingUnassigned = !$case->agencia_id && $case->status === 'pending';
             $case->mode = $action === 'bot' ? 'bot' : 'manual';
-            if ($case->isDirty('mode') && $case->source === 'whatsapp') {
+            if (($case->isDirty('mode') || ($action === 'manual' && $wasPendingUnassigned)) && $case->source === 'whatsapp') {
                 $case->whatsapp_bot_step = null;
                 $case->whatsapp_context = null;
                 $case->whatsapp_context_expires_at = null;
@@ -234,6 +254,10 @@ class SupportCaseController extends Controller
             }
             if ($action === 'resolve') {
                 $case->status = 'resolved';
+            } elseif ($action === 'manual' && $isAdmin) {
+                $case->status = 'open';
+            } elseif ($action === 'bot' && !$case->agencia_id) {
+                $case->status = 'pending';
             } elseif ($case->agencia_id) {
                 $case->status = 'open';
             } else {

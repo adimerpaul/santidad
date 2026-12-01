@@ -212,8 +212,23 @@ class SupportCaseTest extends TestCase
         $payload = ['text' => 'Respuesta de prueba', 'request_id' => (string) Str::uuid()];
         $route = "/api/support/cases/$id/whatsapp-replies";
 
+        $this->authenticate(2);
+        $this->postJson($route, $payload)->assertNotFound();
+
         $this->authenticate(1);
+        $this->patchJson("/api/support/cases/$id", ['action' => 'bot'])->assertOk()->assertJsonPath('mode', 'bot');
         $this->postJson($route, $payload)->assertUnprocessable();
+        $this->patchJson("/api/support/cases/$id", ['action' => 'manual'])->assertOk()
+            ->assertJsonPath('mode', 'manual')
+            ->assertJsonPath('status', 'open')
+            ->assertJsonPath('branch_id', null);
+        $adminReplyId = $this->postJson($route, ['text' => 'Atención directa de Admin', 'request_id' => (string) Str::uuid()])
+            ->assertCreated()
+            ->assertJsonPath('whatsapp_state', 'accepted')
+            ->json('id');
+        $this->assertDatabaseHas('support_messages', ['id' => $adminReplyId, 'whatsapp_message_id' => 'wamid.outgoing']);
+        $this->assertNull(DB::table('support_cases')->where('id', $id)->value('agencia_id'));
+
         $this->patchJson("/api/support/cases/$id/branch", ['agencia_id' => 2])->assertOk();
         $this->authenticate(2);
         $this->postJson($route, $payload)->assertNotFound();
@@ -228,7 +243,7 @@ class SupportCaseTest extends TestCase
         $this->travel(24)->hours();
         $this->postJson($route, ['text' => 'Fuera de plazo', 'request_id' => (string) Str::uuid()])->assertUnprocessable();
 
-        Http::assertSentCount(1);
+        Http::assertSentCount(2);
         Http::assertSent(fn ($request) => $request->url() === $url
             && $request->hasHeader('Authorization', 'Bearer test-graph-token')
             && $request['to'] === '59170000000'
