@@ -114,6 +114,7 @@ Route::group(['middleware' => 'auth:sanctum'], function () {
 
     Route::prefix('support')->controller(\App\Http\Controllers\SupportCaseController::class)->group(function () {
         Route::get('realtime-ticket', 'realtimeTicket');
+        Route::get('summary', 'summary');
         Route::get('branches', 'branches');
         Route::get('cases', 'index');
         Route::post('cases', 'store');

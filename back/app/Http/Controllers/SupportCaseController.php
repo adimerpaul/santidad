@@ -21,6 +21,59 @@ class SupportCaseController extends Controller
             ->header('Cache-Control', 'private, no-store');
     }
 
+    public function summary(Request $request)
+    {
+        $base = SupportCase::visibleTo($request->user());
+
+        $newCases = (clone $base)
+            ->where('status', 'pending')
+            ->where('mode', 'manual')
+            ->with('lastMessage')
+            ->orderByDesc('updated_at')
+            ->limit(25)
+            ->get(['id', 'customer_name', 'source', 'status', 'mode', 'updated_at']);
+
+        $newCount = (clone $base)
+            ->where('status', 'pending')
+            ->where('mode', 'manual')
+            ->count();
+
+        $openManual = (clone $base)
+            ->where('status', 'open')
+            ->where('mode', 'manual')
+            ->with('lastMessage')
+            ->orderByDesc('updated_at')
+            ->limit(50)
+            ->get(['id', 'customer_name', 'source', 'status', 'mode', 'updated_at']);
+
+        $awaitingCases = $openManual
+            ->filter(fn (SupportCase $c) => $c->lastMessage?->author === 'customer')
+            ->values();
+
+        $awaitingCount = $awaitingCases->count();
+        $urgentPool = $newCases->concat($awaitingCases)->sortByDesc(fn (SupportCase $c) => [
+            (int) ($c->lastMessage?->id ?? 0),
+            $c->updated_at?->timestamp ?? 0,
+        ])->values();
+
+        $tokens = $urgentPool->map(fn (SupportCase $c) => $c->id . ':' . ((int) ($c->lastMessage?->id ?? 0)))->all();
+        $latest = $urgentPool->first();
+
+        return response()->json([
+            'new_count' => $newCount,
+            'awaiting_count' => $awaitingCount,
+            'attention_count' => $newCount + $awaitingCount,
+            'tokens' => $tokens,
+            'latest_urgent' => $latest ? [
+                'id' => $latest->id,
+                'name' => $latest->customer_name,
+                'preview' => mb_substr(trim((string) preg_replace('/\*([^*\n]+)\*/u', '$1', (string) ($latest->lastMessage?->text ?? 'Nueva solicitud'))), 0, 110),
+                'token' => $latest->id . ':' . ((int) ($latest->lastMessage?->id ?? 0)),
+                'is_new' => $latest->status === 'pending',
+            ] : null,
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
     public function index(Request $request)
     {
         $data = $request->validate([

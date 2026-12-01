@@ -84,6 +84,24 @@
           </q-tooltip>
         </q-btn>
 
+        <!-- Acceso directo y alerta en vivo de Atención al Cliente -->
+        <q-btn
+          flat
+          dense
+          no-caps
+          class="support-top-btn q-mr-xs"
+          :class="{ 'support-top-btn--alert': supportAttentionCount > 0, 'support-top-btn--new': supportNewCount > 0 }"
+          @click="$router.push('/atencion-cliente')"
+        >
+          <q-icon :name="supportAttentionCount > 0 ? 'mark_unread_chat_alt' : 'forum'" size="19px" />
+          <span v-if="supportAttentionCount > 0" class="support-top-count">{{ supportAttentionCount }}</span>
+          <q-tooltip>
+            {{ supportAttentionCount > 0
+              ? `${supportAttentionCount} chat(s) esperando atención humana · Clic para abrir`
+              : 'Atención al cliente · Sin mensajes pendientes' }}
+          </q-tooltip>
+        </q-btn>
+
         <q-btn flat dense round icon="notifications_none" color="grey-3">
           <q-badge v-if="conteoNoLeidas > 0" color="red" floating>
             {{ conteoNoLeidas }}
@@ -226,6 +244,12 @@
                     <q-item-label class="drawer-link__label" :class="linkIsActive(item) ? 'text-white text-weight-bold' : 'text-blue-grey-1'">
                       {{ item.label }}
                     </q-item-label>
+                  </q-item-section>
+                  <q-item-section v-if="item.to === '/atencion-cliente' && supportAttentionCount > 0" side class="q-pl-xs">
+                    <span class="drawer-support-badge" :class="supportNewCount > 0 ? 'drawer-support-badge--new' : 'drawer-support-badge--awaiting'">
+                      <span class="drawer-support-dot" />
+                      {{ supportAttentionCount }}
+                    </span>
                   </q-item-section>
                 </q-item>
               </q-list>
@@ -522,6 +546,12 @@
 import { io } from 'socket.io-client'
 import { computed, markRaw } from 'vue'
 import PromotionNotice from 'src/components/PromotionNotice.vue'
+import {
+  bindAudioUnlock,
+  isSupportSoundMuted,
+  playSupportChime,
+  setSupportSoundMuted
+} from 'src/features/customer-support/sound'
 
 // Ventana mínima entre consultas de estado de caja. Acota el gasto pase lo que
 // pase: aunque algo dispare la verificación en bucle, no sale más de una
@@ -538,11 +568,26 @@ export default {
   name: 'MainLayout',
   components: { PromotionNotice },
   provide () {
-    return { mainSocketManager: computed(() => this.socket?.io) }
+    return {
+      mainSocketManager: computed(() => this.socket?.io),
+      supportLiveConnected: computed(() => this.supportLiveConnected),
+      supportSoundMuted: computed(() => this.supportSoundMuted),
+      toggleSupportSound: () => this.toggleSupportSound()
+    }
   },
   data () {
     return {
       socket: null,
+      supportSocket: null,
+      supportLiveConnected: false,
+      supportNewCount: 0,
+      supportAwaitingCount: 0,
+      supportAttentionCount: 0,
+      supportSoundMuted: isSupportSoundMuted(),
+      supportSeenTokens: null,
+      supportSummaryTimer: null,
+      supportFallbackInterval: null,
+      baseDocumentTitle: '',
       leftDrawerOpen: false,
       notificaciones: [],
       tabNotificaciones: 'recibidas',
@@ -677,15 +722,28 @@ export default {
     }
   },
   mounted () {
+    bindAudioUnlock()
+    this.baseDocumentTitle = document.title || 'Farmacia Santidad Divina'
     // Carga inicial una sola vez; las actualizaciones llegan por socket (sin polling)
     this.getNotificaciones(1)
     this.conectarSocket()
+    this.fetchSupportSummary(true)
     window.addEventListener('storage', this.handleTerminalCajaStorage)
     window.addEventListener('terminal-caja-changed', this.handleTerminalCajaChanged)
+    window.addEventListener('support-case-mutated', this.handleSupportMutated)
+    window.addEventListener('support-sound-changed', this.handleSupportSoundChanged)
+    this.supportFallbackInterval = setInterval(() => {
+      if (!this.supportLiveConnected && !document.hidden) {
+        this.fetchSupportSummary(false)
+      }
+    }, 25000)
   },
   beforeUnmount () {
     window.removeEventListener('storage', this.handleTerminalCajaStorage)
     window.removeEventListener('terminal-caja-changed', this.handleTerminalCajaChanged)
+    window.removeEventListener('support-case-mutated', this.handleSupportMutated)
+    window.removeEventListener('support-sound-changed', this.handleSupportSoundChanged)
+    this.teardownSupportAlerts()
     if (this.socket) {
       this.socket.disconnect()
       this.socket = null
@@ -696,11 +754,140 @@ export default {
   },
   methods: {
     handleTerminalCajaStorage (e) {
+      if (e.key === 'support_sound_muted') {
+        this.supportSoundMuted = e.newValue === '1'
+        return
+      }
       if (e.key !== TERMINAL_CAJA_STORAGE_KEY) return
       this.terminalCajaNumero = obtenerCajaTerminal(e.newValue)
     },
     handleTerminalCajaChanged (e) {
       this.terminalCajaNumero = obtenerCajaTerminal(e.detail?.caja)
+    },
+    handleSupportSoundChanged (e) {
+      this.supportSoundMuted = Boolean(e.detail?.muted)
+    },
+    toggleSupportSound () {
+      const nextMuted = !this.supportSoundMuted
+      setSupportSoundMuted(nextMuted)
+      this.supportSoundMuted = nextMuted
+      if (!nextMuted) {
+        playSupportChime(true)
+      }
+    },
+    handleSupportMutated () {
+      this.scheduleSupportSummary()
+    },
+    scheduleSupportSummary () {
+      if (this.supportSummaryTimer) return
+      this.supportSummaryTimer = setTimeout(() => {
+        this.supportSummaryTimer = null
+        this.fetchSupportSummary(false)
+      }, 350)
+    },
+    updateDocumentTitleBadge () {
+      if (typeof document === 'undefined') return
+      const cleanBase = this.baseDocumentTitle || 'Farmacia Santidad Divina'
+      document.title = this.supportAttentionCount > 0
+        ? `(${this.supportAttentionCount}) 💬 Mensaje pendiente · ${cleanBase}`
+        : cleanBase
+    },
+    fetchSupportSummary (isInitial = false) {
+      if (!this.$store.user?.id || !this.$axios) return
+      this.$axios.get('support/summary').then(({ data }) => {
+        this.supportNewCount = Number(data?.new_count || 0)
+        this.supportAwaitingCount = Number(data?.awaiting_count || 0)
+        this.supportAttentionCount = Number(data?.attention_count || 0)
+        this.updateDocumentTitleBadge()
+
+        const tokens = Array.isArray(data?.tokens) ? data.tokens : []
+        const latest = data?.latest_urgent || null
+
+        if (isInitial || this.supportSeenTokens === null) {
+          this.supportSeenTokens = new Set(tokens)
+          return
+        }
+
+        const isBrandNewUrgent = latest?.token && !this.supportSeenTokens.has(latest.token)
+        tokens.forEach(tok => this.supportSeenTokens.add(tok))
+        if (this.supportSeenTokens.size > 250) {
+          const recent = Array.from(this.supportSeenTokens).slice(-150)
+          this.supportSeenTokens = new Set(recent)
+        }
+
+        if (isBrandNewUrgent) {
+          playSupportChime(false)
+          if (this.$route.path !== '/atencion-cliente') {
+            this.$q.notify({
+              position: 'top-right',
+              timeout: 5500,
+              color: latest.is_new ? 'red-8' : 'amber-9',
+              textColor: 'white',
+              icon: 'mark_unread_chat_alt',
+              message: `${latest.is_new ? 'Nuevo chat' : 'Mensaje por responder'} · ${latest.name}`,
+              caption: latest.preview || 'Requiere atención del personal',
+              actions: [
+                {
+                  label: 'Ver chat →',
+                  color: 'white',
+                  noCaps: true,
+                  handler: () => {
+                    this.$router.push({ path: '/atencion-cliente', query: { case: latest.id } })
+                  }
+                }
+              ]
+            })
+          }
+        }
+      }).catch(() => {})
+    },
+    conectarSupportSocket () {
+      if (!this.socket?.io || !this.$store.user?.id) return
+      const s = markRaw(this.socket.io.socket('/support'))
+      this.supportSocket = s
+      s.auth = async sendCredentials => {
+        try {
+          const { data } = await this.$axios.get('support/realtime-ticket')
+          sendCredentials({ ticket: data.ticket })
+        } catch {
+          sendCredentials({})
+        }
+      }
+      s.on('support_messages', (ids) => {
+        window.dispatchEvent(new CustomEvent('support-messages-updated', { detail: { ids } }))
+        this.scheduleSupportSummary()
+      })
+      s.on('connect', () => {
+        this.supportLiveConnected = true
+        this.scheduleSupportSummary()
+      })
+      s.on('disconnect', () => {
+        this.supportLiveConnected = false
+      })
+      s.connect()
+    },
+    teardownSupportAlerts () {
+      if (this.supportSummaryTimer) {
+        clearTimeout(this.supportSummaryTimer)
+        this.supportSummaryTimer = null
+      }
+      if (this.supportFallbackInterval) {
+        clearInterval(this.supportFallbackInterval)
+        this.supportFallbackInterval = null
+      }
+      if (this.supportSocket) {
+        this.supportSocket.off('support_messages')
+        this.supportSocket.off('connect')
+        this.supportSocket.off('disconnect')
+        this.supportSocket.disconnect()
+        this.supportSocket = null
+      }
+      this.supportLiveConnected = false
+      this.supportAttentionCount = 0
+      this.supportNewCount = 0
+      this.supportAwaitingCount = 0
+      this.supportSeenTokens = null
+      this.updateDocumentTitleBadge()
     },
     conectarSocket () {
       const socketUrl = import.meta.env.VITE_API_SOCKET || 'http://localhost:3000'
@@ -730,6 +917,7 @@ export default {
         }
       })
       this.socket.connect()
+      this.conectarSupportSocket()
     },
     linkIsActive (item) {
       return this.$route.path === item.to
@@ -783,6 +971,7 @@ export default {
     },
     ejecutarLogout () {
       this.$store.resetTraeSale()
+      this.teardownSupportAlerts()
       if (this.socket) {
         this.socket.disconnect()
         this.socket = null
@@ -1391,6 +1580,80 @@ export default {
   transform: translateY(-2px);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
 }
+
+/* Botón moderno en barra superior e insignia en menú lateral para Atención al Cliente */
+@keyframes pulse-support-alert {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55); }
+  60% { box-shadow: 0 0 0 7px rgba(239, 68, 68, 0); }
+}
+
+.support-top-btn {
+  position: relative;
+  color: #cfd8dc;
+  border-radius: 999px !important;
+  padding: 4px 9px !important;
+  border: 1px solid transparent;
+  transition: all .18s ease;
+}
+.support-top-btn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+}
+.support-top-btn--alert {
+  color: #fffbeb !important;
+  background: rgba(245, 158, 11, 0.22) !important;
+  border-color: rgba(251, 191, 36, 0.5);
+}
+.support-top-btn--new {
+  color: #ffffff !important;
+  background: linear-gradient(135deg, #ef4444, #dc2626) !important;
+  border-color: rgba(254, 202, 202, 0.55);
+  animation: pulse-support-alert 2s infinite;
+}
+.support-top-count {
+  margin-left: 5px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.95);
+  color: #b91c1c;
+}
+.support-top-btn--alert:not(.support-top-btn--new) .support-top-count {
+  background: #f59e0b;
+  color: #ffffff;
+}
+
+.drawer-support-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.3;
+  letter-spacing: .01em;
+}
+.drawer-support-badge--new {
+  background: linear-gradient(135deg, #ef4444, #dc2626);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(239, 68, 68, 0.45);
+  animation: pulse-support-alert 2s infinite;
+}
+.drawer-support-badge--awaiting {
+  background: #f59e0b;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(245, 158, 11, 0.35);
+}
+.drawer-support-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffffff;
+}
+
 @media (max-width: 600px) {
   .header-toolbar { flex-wrap: wrap; }
 }

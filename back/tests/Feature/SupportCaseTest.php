@@ -2781,6 +2781,52 @@ class SupportCaseTest extends TestCase
         $this->get($vidPathAndQuery)->assertNotFound();
     }
 
+    public function test_support_summary_counts_only_human_attention_cases_per_visibility_scope(): void
+    {
+        // 1. Bot-handled case (should NOT count as human alert)
+        $botCase = SupportCase::create([
+            'customer_name' => 'Cliente Bot',
+            'source' => 'whatsapp',
+            'status' => 'pending',
+            'mode' => 'bot',
+        ]);
+        $botCase->messages()->create(['author' => 'customer', 'text' => 'Hola']);
+
+        // 2. Unassigned new manual case (Admin sees it; branch 1 does not)
+        $newAdminCase = SupportCase::create([
+            'customer_name' => 'Receta Nueva',
+            'source' => 'whatsapp',
+            'status' => 'pending',
+            'mode' => 'manual',
+        ]);
+        $newAdminCase->messages()->create(['author' => 'customer', 'text' => '📷 Imagen recibida (consulta o receta)']);
+
+        // 3. Branch 1 open manual case where customer replied last (awaiting reply)
+        $branchCase = SupportCase::create([
+            'agencia_id' => 1,
+            'customer_name' => 'Cliente Sucursal 1',
+            'source' => 'whatsapp',
+            'status' => 'open',
+            'mode' => 'manual',
+        ]);
+        $branchCase->messages()->create(['author' => 'agent', 'text' => 'Hola, ¿en qué ayudamos?']);
+        $branchCase->messages()->create(['author' => 'customer', 'text' => '¿Tienen stock?']);
+
+        $this->authenticate(1);
+        $adminSummary = $this->getJson('/api/support/summary')->assertOk()->json();
+        $this->assertSame(1, $adminSummary['new_count']);
+        $this->assertSame(1, $adminSummary['awaiting_count']);
+        $this->assertSame(2, $adminSummary['attention_count']);
+
+        // Branch 1 user only sees Branch 1's awaiting case
+        $this->authenticate(2);
+        $b1Summary = $this->getJson('/api/support/summary')->assertOk()->json();
+        $this->assertSame(0, $b1Summary['new_count']);
+        $this->assertSame(1, $b1Summary['awaiting_count']);
+        $this->assertSame(1, $b1Summary['attention_count']);
+        $this->assertSame($branchCase->id, $b1Summary['latest_urgent']['id'] ?? null);
+    }
+
     private function lastBotText(): string
     {
         return DB::table('support_messages')->where('author', 'bot')->latest('id')->value('text');

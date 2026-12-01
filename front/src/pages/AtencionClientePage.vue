@@ -22,6 +22,23 @@
       </div>
 
       <div class="topbar-actions">
+        <q-btn
+          v-if="!demo"
+          flat
+          dense
+          no-caps
+          class="admin-btn btn-sound"
+          :class="{ 'btn-sound--muted': soundMuted }"
+          :icon="soundMuted ? 'volume_off' : 'volume_up'"
+          :label="soundMuted ? 'Silenciado' : 'Sonido'"
+          @click="handleToggleSound"
+        >
+          <q-tooltip>
+            {{ soundMuted
+              ? 'Timbre desactivado en esta PC · Clic para activar sonido'
+              : 'Suena un timbre suave cuando llega un chat nuevo o por responder · Clic para silenciar' }}
+          </q-tooltip>
+        </q-btn>
         <template v-if="isAdmin && !demo">
           <q-btn flat dense no-caps class="admin-btn btn-catalog" icon="medication" label="Catálogo del Bot" @click="botCatalogOpen = true" />
           <q-btn flat dense no-caps class="admin-btn btn-ai" icon="smart_toy" label="Control de IA" @click="aiPanelOpen = true" />
@@ -119,22 +136,25 @@
             :key="chat.id"
             type="button"
             class="conversation-item"
-            :class="[`item-${chat.status}`, { active: selectedId === chat.id, unassigned: !demo && !chat.branch_id }]"
+            :class="[`tone-${chatTone(chat)}`, { active: selectedId === chat.id }]"
             :aria-pressed="selectedId === chat.id"
             @click="selectChat(chat)"
           >
-            <q-avatar size="38px" class="chat-list-avatar" :class="`avatar-${chat.status}`">
+            <q-avatar size="38px" class="chat-list-avatar" :class="`avatar-tone-${chatTone(chat)}`">
               {{ chat.initials || '?' }}
             </q-avatar>
             <div class="conversation-copy">
               <div class="row no-wrap justify-between items-center">
                 <strong class="chat-name">{{ chat.name }}</strong>
-                <small class="chat-time">{{ time(lastMessage(chat)?.at || chat.at) }}</small>
+                <div class="row no-wrap items-center q-gutter-x-xs">
+                  <small class="chat-time">{{ time(lastMessage(chat)?.at || chat.at) }}</small>
+                  <q-icon v-if="selectedId === chat.id" name="chevron_right" size="16px" class="active-chevron" />
+                </div>
               </div>
               <p class="chat-preview">{{ cleanPreview(lastMessage(chat)?.text) || chat.order?.number || 'Sin mensajes' }}</p>
               <div class="tag-row">
-                <span class="tag-chip" :class="`tag-status-${chat.status}`">
-                  <span class="tag-dot" />{{ states[chat.status] }}
+                <span class="tag-chip" :class="`tag-tone-${chatTone(chat)}`">
+                  <span class="tag-dot" :class="{ 'pulse-dot': chatTone(chat) === 'new' }" />{{ chatToneLabel(chat) }}
                 </span>
                 <span v-if="chat.order" class="tag-chip tag-order">
                   <q-icon name="receipt_long" size="12px" />{{ chat.order.number }}
@@ -142,15 +162,15 @@
                 <span v-else class="tag-chip" :class="`tag-source-${chat.source}`">
                   {{ sources[chat.source]?.short || sources[chat.source]?.label }}
                 </span>
-                <span v-if="isAdmin && !demo && !chat.branch_id" class="tag-chip" :class="chat.status === 'open' && chat.mode === 'manual' ? 'tag-branch' : 'tag-unassigned'">
+                <span v-if="isAdmin && !demo && !chat.branch_id && chat.status !== 'resolved'" class="tag-chip" :class="chat.status === 'open' && chat.mode === 'manual' ? 'tag-branch' : 'tag-unassigned'">
                   {{ chat.status === 'open' && chat.mode === 'manual' ? 'Admin' : 'Por designar' }}
                 </span>
                 <span v-else-if="isAdmin && chat.branch && chat.branch !== 'Sin asignar'" class="tag-chip tag-branch">
                   {{ chat.branch_label || shortBranch(chat.branch) }}
                   <q-tooltip v-if="chat.branch_address">📍 {{ chat.branch_address }}</q-tooltip>
                 </span>
-                <span v-if="chat.mode === 'bot'" class="tag-chip tag-bot">IA</span>
-                <q-badge v-if="chat.unread" rounded color="teal-8" class="q-ml-auto">{{ chat.unread }}</q-badge>
+                <span v-if="chat.mode === 'bot' && chat.status !== 'resolved'" class="tag-chip tag-bot">IA</span>
+                <q-badge v-if="chat.unread" rounded color="red-7" class="q-ml-auto">{{ chat.unread }}</q-badge>
               </div>
             </div>
           </button>
@@ -178,18 +198,18 @@
       <section v-if="selected" class="chat-panel" aria-label="Conversación seleccionada">
         <header class="chat-header">
           <q-btn flat round dense icon="arrow_back" class="mobile-back" aria-label="Volver a conversaciones" @click="clearSelection" />
-          <q-avatar size="36px" class="chat-list-avatar" :class="`avatar-${selected.status}`">{{ selected.initials }}</q-avatar>
+          <q-avatar size="36px" class="chat-list-avatar" :class="`avatar-tone-${chatTone(selected)}`">{{ selected.initials }}</q-avatar>
 
           <div class="chat-person">
             <div class="person-top">
               <strong>{{ selected.name }}</strong>
-              <span class="tag-chip" :class="`tag-status-${selected.status}`">
-                <span class="tag-dot" />{{ states[selected.status] }}
+              <span class="tag-chip" :class="`tag-tone-${chatTone(selected)}`">
+                <span class="tag-dot" :class="{ 'pulse-dot': chatTone(selected) === 'new' }" />{{ chatToneLabel(selected) }}
               </span>
               <span class="tag-chip" :class="`tag-source-${selected.source}`">
                 <q-icon :name="sources[selected.source].icon" size="12px" />{{ sources[selected.source].label }}
               </span>
-              <span class="tag-chip" :class="!demo && !selected.branch_id ? (selected.status === 'open' && selected.mode === 'manual' ? 'tag-branch' : 'tag-unassigned') : 'tag-branch'">
+              <span v-if="demo || selected.branch_id || selected.status !== 'resolved'" class="tag-chip" :class="!demo && !selected.branch_id ? (selected.status === 'open' && selected.mode === 'manual' ? 'tag-branch' : 'tag-unassigned') : 'tag-branch'">
                 <q-icon :name="!demo && !selected.branch_id ? (selected.status === 'open' && selected.mode === 'manual' ? 'admin_panel_settings' : 'alt_route') : 'storefront'" size="12px" />
                 {{ !demo && !selected.branch_id ? (selected.status === 'open' && selected.mode === 'manual' ? 'Atención Admin' : 'Sin sucursal designada') : (selected.branch_label || selected.branch) }}
                 <q-tooltip v-if="selected.branch_address">📍 {{ selected.branch_address }}</q-tooltip>
@@ -551,9 +571,9 @@
         <h2>{{ demo ? 'Elige una conversación' : 'Bandeja de atención' }}</h2>
         <p>{{ demo ? 'Selecciona un caso de prueba en la columna izquierda para simular respuestas y notas.' : 'Selecciona una conversación a la izquierda para revisar los mensajes y responder al cliente.' }}</p>
         <div class="legend-pills">
-          <span class="tag-chip tag-status-pending"><span class="tag-dot" />Pendiente</span>
-          <span class="tag-chip tag-status-open"><span class="tag-dot" />En atención</span>
-          <span class="tag-chip tag-status-resolved"><span class="tag-dot" />Resuelto</span>
+          <span class="tag-chip tag-tone-new"><span class="tag-dot pulse-dot" />Nuevo · Sin atender</span>
+          <span class="tag-chip tag-tone-pending"><span class="tag-dot" />En atención · Por resolver</span>
+          <span class="tag-chip tag-tone-resolved"><span class="tag-dot" />Atendido · Resuelto</span>
           <span v-if="isAdmin" class="tag-chip tag-unassigned">Por designar</span>
         </div>
       </section>
@@ -574,7 +594,7 @@
           <dl>
             <dt>Cliente</dt><dd>{{ selected.name }}</dd>
             <dt>Estado</dt>
-            <dd><span class="tag-chip" :class="`tag-status-${selected.status}`"><span class="tag-dot" />{{ states[selected.status] }}</span></dd>
+            <dd><span class="tag-chip" :class="`tag-tone-${chatTone(selected)}`"><span class="tag-dot" />{{ chatToneLabel(selected) }}</span></dd>
             <dt>Sucursal asignada</dt>
             <dd>
               <span class="tag-chip" :class="!demo && !selected.branch_id ? 'tag-unassigned' : 'tag-branch'">
@@ -691,18 +711,36 @@
 <script setup>
 import { computed, getCurrentInstance, inject, nextTick, ref, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
-import { onBeforeRouteLeave } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { useCounterStore } from 'stores/example-store'
 import { createDemoConversations, quickReplies } from 'src/features/customer-support/demo'
+import { isSupportSoundMuted, playSupportChime, setSupportSoundMuted } from 'src/features/customer-support/sound'
 import SupportAiPanel from 'src/features/customer-support/SupportAiPanel.vue'
 import SupportBotCatalogDialog from 'src/features/customer-support/SupportBotCatalogDialog.vue'
 
 const store = useCounterStore()
 const $q = useQuasar()
+const route = useRoute()
+const router = useRouter()
 const api = getCurrentInstance().appContext.config.globalProperties.$axios
-const socketManager = inject('mainSocketManager', null)
-const liveConnected = ref(false)
+const sharedLiveConnected = inject('supportLiveConnected', null)
+const sharedSoundMuted = inject('supportSoundMuted', null)
+const sharedToggleSound = inject('toggleSupportSound', null)
+const localSoundMuted = ref(isSupportSoundMuted())
+const soundMuted = computed(() => sharedSoundMuted ? Boolean(sharedSoundMuted.value) : localSoundMuted.value)
+const liveConnected = computed(() => Boolean(sharedLiveConnected?.value))
 const liveFallback = ref('Puedes usar Actualizar para ver los mensajes recibidos.')
+
+function handleToggleSound () {
+  if (sharedToggleSound) {
+    sharedToggleSound()
+    return
+  }
+  const next = !localSoundMuted.value
+  setSupportSoundMuted(next)
+  localSoundMuted.value = next
+  if (!next) playSupportChime(true)
+}
 const demo = ref(false)
 const conversations = ref([])
 const selectedId = ref(null)
@@ -750,9 +788,9 @@ const branchFilters = computed(() => [
 
 const statusTabs = [
   { value: 'all', label: 'Todos', dot: false },
-  { value: 'pending', label: 'Pendientes', dot: true },
-  { value: 'open', label: 'En atención', dot: true },
-  { value: 'resolved', label: 'Resueltos', dot: true }
+  { value: 'pending', label: 'Nuevos', dot: true },
+  { value: 'open', label: 'Pendientes', dot: true },
+  { value: 'resolved', label: 'Atendidos', dot: true }
 ]
 
 const sources = {
@@ -761,7 +799,28 @@ const sources = {
   direct: { label: 'Consulta directa', short: 'Directa', icon: 'chat' },
   whatsapp: { label: 'WhatsApp', short: 'WhatsApp', icon: 'chat' }
 }
-const states = { pending: 'Pendiente', open: 'En atención', resolved: 'Resuelto' }
+
+function chatTone (chat) {
+  if (!chat) return 'pending'
+  if (chat.status === 'resolved') return 'resolved'
+  if ((chat.status === 'pending' && chat.mode === 'manual') || chat.unread > 0) return 'new'
+  return 'pending'
+}
+
+function awaitingHumanReply (chat) {
+  if (!chat || chat.status === 'resolved' || chat.mode !== 'manual') return false
+  const latest = chat.preview || chat.messages?.[chat.messages.length - 1]
+  return latest?.author === 'customer'
+}
+
+function chatToneLabel (chat) {
+  const tone = chatTone(chat)
+  if (tone === 'resolved') return 'Atendido'
+  if (tone === 'new') return 'Nuevo'
+  if (chat?.mode === 'bot') return 'En curso · IA'
+  if (awaitingHumanReply(chat)) return 'Por responder'
+  return 'En atención'
+}
 const authors = {
   customer: 'Cliente',
   bot: 'Asistente IA',
@@ -1041,6 +1100,7 @@ async function runAction (request, apply) {
     if (version === scopeVersion) {
       apply(data)
       loadCases()
+      window.dispatchEvent(new CustomEvent('support-case-mutated'))
     }
   } catch (failure) {
     if (version !== scopeVersion) return
@@ -1303,11 +1363,20 @@ watch(page, loadCases)
 let scheduleLiveSync = null
 watch(busy, () => scheduleLiveSync?.())
 
-watch([() => socketManager?.value, () => store.user?.id, () => store.user?.agencia_id, demo],
-  ([manager, userId, , isDemo], _previous, onCleanup) => {
-    if (!manager || !api || !userId || isDemo) return
+watch(() => route.query.case, caseParam => {
+  const numericId = Number.parseInt(caseParam, 10)
+  if (numericId > 0 && !demo.value && store.user?.id) {
+    selectedId.value = numericId
+    composeKind.value = 'reply'
+    loadDetail(numericId)
+    router.replace({ path: route.path, query: {} }).catch(() => {})
+  }
+}, { immediate: true })
 
-    const socket = manager.socket('/support')
+watch([() => store.user?.id, demo],
+  ([userId, isDemo], _previous, onCleanup) => {
+    if (!api || !userId || isDemo) return
+
     const changed = new Set()
     let active = true
     let catchUp = false
@@ -1333,57 +1402,24 @@ watch([() => socketManager?.value, () => store.user?.id, () => store.user?.agenc
       }, 300)
     }
 
-    function receive (ids) {
-      if (!Array.isArray(ids)) return
-      ids.forEach(id => changed.add(Number(id)))
+    function onMessagesUpdated (e) {
+      const ids = e?.detail?.ids
+      if (Array.isArray(ids) && ids.length) {
+        ids.forEach(id => changed.add(Number(id)))
+      } else {
+        catchUp = true
+      }
       schedule()
     }
 
-    function connect () {
-      liveConnected.value = true
-      catchUp = true
-      schedule()
-    }
-
-    function disconnect () {
-      liveConnected.value = false
-      liveFallback.value = 'Puedes usar Actualizar para ver los mensajes recibidos.'
-    }
-
-    function connectionError (failure) {
-      if (failure.message === 'Invalid namespace') {
-        liveFallback.value = 'El servidor de sockets aún no ofrece actualizaciones de Atención al cliente. Usa Actualizar.'
-      } else if (failure.message === 'Atención en vivo no autorizada') {
-        liveFallback.value = 'El servidor de sockets no autorizó la conexión. Usa Actualizar.'
-      }
-    }
-
-    socket.auth = async sendCredentials => {
-      try {
-        const { data } = await api.get('support/realtime-ticket')
-        if (active) sendCredentials({ ticket: data.ticket })
-      } catch {
-        if (active) sendCredentials({})
-      }
-    }
-    socket.on('support_messages', receive)
-    socket.on('connect', connect)
-    socket.on('disconnect', disconnect)
-    socket.on('connect_error', connectionError)
+    window.addEventListener('support-messages-updated', onMessagesUpdated)
     scheduleLiveSync = schedule
-    socket.connect()
 
     onCleanup(() => {
       active = false
       clearTimeout(timer)
       scheduleLiveSync = null
-      socket.off('support_messages', receive)
-      socket.off('connect', connect)
-      socket.off('disconnect', disconnect)
-      socket.off('connect_error', connectionError)
-      socket.disconnect()
-      socket.auth = {}
-      disconnect()
+      window.removeEventListener('support-messages-updated', onMessagesUpdated)
     })
   }, { immediate: true })
 
@@ -1486,6 +1522,8 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
   border-radius: 8px;
   padding: 4px 10px;
 }
+.btn-sound { background: #eff6ff; color: #0369a1; border: 1px solid #bae6fd; }
+.btn-sound--muted { background: #f8fafc; color: #64748b; border-color: #cbd5e1; }
 .btn-catalog { background: #ecfdf5; color: #0f766e; border: 1px solid #a7f3d0; }
 .btn-ai { background: #ede9fe; color: #5b21b6; border: 1px solid #ddd6fe; }
 .btn-demo { color: #475569; border: 1px solid #cbd5e1; background: white; }
@@ -1571,13 +1609,13 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 }
 .status-filter-pill:hover { background: #f1f5f9; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; }
-.dot-pending { background: #f59e0b; }
-.dot-open { background: #0284c7; }
+.dot-pending { background: #ef4444; }
+.dot-open { background: #f59e0b; }
 .dot-resolved { background: #16a34a; }
 
 .pill-all.active { background: #0f172a; color: #ffffff; border-color: #0f172a; }
-.pill-pending.active { background: #fef3c7; color: #92400e; border-color: #f59e0b; }
-.pill-open.active { background: #e0f2fe; color: #075985; border-color: #0284c7; }
+.pill-pending.active { background: #fee2e2; color: #991b1b; border-color: #ef4444; }
+.pill-open.active { background: #fef3c7; color: #92400e; border-color: #f59e0b; }
 .pill-resolved.active { background: #dcfce7; color: #166534; border-color: #16a34a; }
 
 .pill-count {
@@ -1591,7 +1629,13 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 .inbox-progress { flex-shrink: 0; }
 .conversation-list { flex: 1; overflow-y: auto; }
 
+@keyframes sdNewPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45); }
+  50% { box-shadow: 0 0 0 4px rgba(239, 68, 68, 0); }
+}
+
 .conversation-item {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -1599,25 +1643,48 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
   padding: 11px 12px;
   text-align: left;
   border: 0;
-  border-bottom: 1px solid #f1f5f9;
-  border-left: 3px solid transparent;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+  border-left: 4px solid transparent;
   background: #ffffff;
   color: inherit;
   cursor: pointer;
   font: inherit;
-  transition: background .12s ease;
+  transition: background .14s ease, box-shadow .14s ease;
 }
-.conversation-item:hover { background: #f8fafc; }
-.conversation-item.item-pending { border-left-color: #fbbf24; }
-.conversation-item.item-open { border-left-color: #38bdf8; }
-.conversation-item.item-resolved { border-left-color: #4ade80; }
-.conversation-item.unassigned { background: #fffbeb; border-left-color: #f97316; }
-.conversation-item.active { background: #f0fdfa !important; border-left-color: #0d9488 !important; }
+
+/* Semáforo visual por estado del chat */
+.conversation-item.tone-new {
+  background: #fef2f2;
+  border-left-color: #ef4444;
+}
+.conversation-item.tone-new:hover { background: #fee2e2; }
+
+.conversation-item.tone-pending {
+  background: #fffbeb;
+  border-left-color: #f59e0b;
+}
+.conversation-item.tone-pending:hover { background: #fef3c7; }
+
+.conversation-item.tone-resolved {
+  background: #f0fdf4;
+  border-left-color: #22c55e;
+}
+.conversation-item.tone-resolved:hover { background: #dcfce7; }
+
+/* Chat seleccionado: conserva su color real del semáforo + marco nítido de selección */
+.conversation-item.active {
+  box-shadow: inset 0 0 0 2px rgba(2, 132, 199, 0.55);
+  z-index: 1;
+}
+.conversation-item.tone-new.active { background: #fee2e2; }
+.conversation-item.tone-pending.active { background: #fef3c7; }
+.conversation-item.tone-resolved.active { background: #dcfce7; }
+.active-chevron { color: #0284c7; }
 
 .chat-list-avatar { font-size: 12.5px; font-weight: 700; flex-shrink: 0; }
-.avatar-pending { background: #fef3c7; color: #92400e; }
-.avatar-open { background: #e0f2fe; color: #075985; }
-.avatar-resolved { background: #dcfce7; color: #166534; }
+.avatar-tone-new { background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; }
+.avatar-tone-pending { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+.avatar-tone-resolved { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
 
 .conversation-copy { flex: 1; min-width: 0; }
 .chat-name { font-size: 13.5px; font-weight: 700; color: #0f172a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1638,10 +1705,11 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
   white-space: nowrap;
 }
 .tag-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.pulse-dot { animation: sdNewPulse 1.8s infinite; }
 
-.tag-status-pending { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
-.tag-status-open { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
-.tag-status-resolved { background: #dcfce7; color: #15803d; border: 1px solid #bbf7d0; }
+.tag-tone-new { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; font-weight: 700; }
+.tag-tone-pending { background: #fef3c7; color: #b45309; border: 1px solid #fcd34d; }
+.tag-tone-resolved { background: #dcfce7; color: #15803d; border: 1px solid #86efac; }
 
 .tag-order { background: #ccfbf1; color: #0f766e; border: 1px solid #99f6e4; }
 .tag-source-whatsapp { background: #ecfdf5; color: #15803d; }
