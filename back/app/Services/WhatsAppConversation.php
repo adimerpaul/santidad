@@ -35,7 +35,7 @@ class WhatsAppConversation
             $step = 'conversation';
         }
         if ($choice === null && $location === null && ($intake = app(WhatsAppOrderIntake::class)->detect($message)) !== null) {
-            return app(WhatsAppOrderIntake::class)->buildBotPlan($intake);
+            return app(WhatsAppOrderIntake::class)->buildBotPlan($intake, $case);
         }
         $text = $this->language->normalize(mb_substr($message, 0, 500));
         $intents = $this->language->detect($text);
@@ -194,11 +194,15 @@ class WhatsAppConversation
             || ($step === 'branch' && preg_match('/^([1-9][0-9]{0,17})$/', $text, $parts))) {
             $explicitBranch = $branches->contains('id', (int) $parts[1]) ? (int) $parts[1] : null;
             $branchConfirmed = $explicitBranch !== null;
-            if (!empty($memory['product_id']) && ($memory['pending'] ?? null) === 'product_branch') {
+            if (!empty($memory['product_id']) && (
+                ($memory['pending'] ?? null) === 'product_branch'
+                || (bool) array_intersect($memory['intents'] ?? [], self::PRODUCT_INTENTS)
+            )) {
                 $choiceProductBranch = true;
-                $intents = !empty($memory['pending_price']) ? ['disponibilidad', 'precio'] : ['disponibilidad'];
+                $asksPrice = !empty($memory['pending_price']) || in_array('precio', $memory['intents'] ?? [], true);
+                $intents = $asksPrice ? ['disponibilidad', 'precio'] : ['disponibilidad'];
             } else {
-                $intents = $memory['intents'] ?? ['horario', 'direccion'];
+                $intents = array_values(array_intersect($memory['intents'] ?? [], self::BRANCH_INTENTS)) ?: ['horario', 'direccion'];
             }
             $matches = collect();
         } elseif ($location !== null) {
@@ -211,7 +215,10 @@ class WhatsAppConversation
             }
         }
 
-        $branchId = $explicitBranch ?? ($memory['branch_id'] ?? null);
+        $orderBranchId = !empty($memory['order_branch_id'])
+            ? (int) $memory['order_branch_id']
+            : (($case->order_id && $case->agencia_id) ? (int) $case->agencia_id : null);
+        $branchId = $explicitBranch ?? ($memory['branch_id'] ?? $orderBranchId);
         $asksForAnotherBranch = $explicitBranch === null
             && !WhatsAppIntentDetector::isProductRejectionText($text)
             && preg_match('/\b(otra|otro|esa\s+no|ese\s+no|ahi\s+no|alli\s+no|en\s+esa\s+no)\b/', $text);
@@ -279,7 +286,9 @@ class WhatsAppConversation
         $branchesRequested = array_intersect($intents, self::BRANCH_INTENTS);
         $productsRequested = array_intersect($intents, self::PRODUCT_INTENTS);
         $promotionsRequested = in_array('promociones', $intents, true);
-        $refersToPreviousBranch = !$asksForAnotherBranch && ($followsContext || ($branch && $time !== null)
+        $asksPluralBranches = (bool) preg_match('/\b(sucur[sz]ales|direcciones|ubicaciones|todas|cuales|abiertas)\b/', $text);
+        $hasOrderBranchDefault = $orderBranchId !== null && !$asksForAnotherBranch && !$asksPluralBranches;
+        $refersToPreviousBranch = !$asksForAnotherBranch && ($hasOrderBranchDefault || $followsContext || ($branch && $time !== null)
             || preg_match('/^y\b|\b(ahi|alli|esa|ese)\b/', $text));
         $generalBranchQuestion = $branchesRequested && !$productsRequested && !$promotionsRequested && $explicitBranch === null
             && (in_array('sucursales', $branchesRequested, true) || !$refersToPreviousBranch);
@@ -666,7 +675,9 @@ class WhatsAppConversation
         unset($memory['branch_explicit_for_choices']);
         if ($allBranches && !$priceRequested && !$order) {
             $available = $this->availableBranches($product, $memory['quantity'] ?? 1);
-            $only = $available->count() === 1 ? $this->directory->active()->firstWhere('nombre', $available->first()) : null;
+            $only = $available->count() === 1
+                ? $this->directory->active()->first(fn (Agencia $b) => WhatsAppBranchDirectory::proseName($b) === $available->first())
+                : null;
             $memory['branch_id'] = $only?->id;
             $memory['branch_confirmed'] = $only !== null;
             $details = $available->isNotEmpty()
@@ -1165,7 +1176,8 @@ class WhatsAppConversation
     {
         return $this->directory->active()
             ->filter(fn (Agencia $branch) => (int) $branch->id !== $except && $this->catalog->availability($product, $branch, $quantity) === true)
-            ->pluck('nombre');
+            ->map(fn (Agencia $branch) => WhatsAppBranchDirectory::proseName($branch))
+            ->values();
     }
 
     private function result(string $text, array $memory, string $indicator = 'automatic'): array

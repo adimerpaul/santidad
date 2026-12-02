@@ -61,8 +61,25 @@ class WhatsAppOrderIntake
         $case->agencia_id = $intake['branch_id'] ?? null;
         $case->status = 'pending';
         $case->whatsapp_bot_step = null;
-        $case->whatsapp_context = null;
-        $case->whatsapp_context_expires_at = null;
+
+        if (($intake['kind'] ?? null) === 'order') {
+            $afterId = $case->exists ? (int) ($case->messages()->max('id') ?? 0) : 0;
+            $ctx = [
+                'post_order_assist' => true,
+                'order_intake_after_id' => $afterId,
+            ];
+            if (!empty($intake['branch_id'])) {
+                $ctx['branch_id'] = (int) $intake['branch_id'];
+                $ctx['branch_confirmed'] = true;
+                $ctx['order_branch_id'] = (int) $intake['branch_id'];
+            }
+            $case->whatsapp_context = $ctx;
+            $retention = max(1, min(168, (int) config('services.whatsapp_webhook.context_hours', 48)));
+            $case->whatsapp_context_expires_at = now()->addHours($retention);
+        } else {
+            $case->whatsapp_context = null;
+            $case->whatsapp_context_expires_at = null;
+        }
 
         if ($willDeliverToBot) {
             $case->mode = 'bot';
@@ -75,16 +92,163 @@ class WhatsAppOrderIntake
         }
     }
 
-    public function buildBotPlan(array $intake): array
+    public function buildBotPlan(array $intake, ?SupportCase $case = null): array
     {
+        $context = [];
+        if (($intake['kind'] ?? null) === 'order') {
+            $existingCtx = is_array($case?->whatsapp_context) ? $case->whatsapp_context : [];
+            $context = [
+                'post_order_assist' => true,
+                'order_intake_after_id' => (int) ($existingCtx['order_intake_after_id'] ?? ($case?->exists ? ($case->messages()->max('id') ?? 0) : 0)),
+            ];
+            if (!empty($intake['branch_id'])) {
+                $context['branch_id'] = (int) $intake['branch_id'];
+                $context['branch_confirmed'] = true;
+                $context['order_branch_id'] = (int) $intake['branch_id'];
+            }
+        }
+
         return [
             'reply' => [$intake['reply'], null],
             'introduce' => false,
-            'context' => [],
+            'context' => $context,
             'indicator' => 'human',
             'reason' => $intake['reason'] ?? 'Solicitud derivada al personal',
             'branch' => $intake['branch_id'] ?? null,
         ];
+    }
+
+    public function isPostOrderAssistEligibleCase(SupportCase $case): bool
+    {
+        if ($case->mode !== 'manual' || $case->status !== 'pending') {
+            return false;
+        }
+
+        $ctx = is_array($case->whatsapp_context) ? $case->whatsapp_context : [];
+        if ($case->order_id === null && empty($ctx['post_order_assist'])) {
+            return false;
+        }
+
+        if (!$case->exists) {
+            return true;
+        }
+
+        $afterId = (int) ($ctx['order_intake_after_id'] ?? 0);
+        if ($afterId > 0) {
+            return !$case->messages()
+                ->whereIn('author', ['agent', 'whatsapp_app'])
+                ->where('id', '>', $afterId)
+                ->exists();
+        }
+
+        $lastIntakeBotId = (int) ($case->messages()
+            ->where('author', 'bot')
+            ->where('text', 'like', '%Detalle de recepción:%')
+            ->max('id') ?? 0);
+        if ($lastIntakeBotId > 0) {
+            return !$case->messages()
+                ->whereIn('author', ['agent', 'whatsapp_app'])
+                ->where('id', '>', $lastIntakeBotId)
+                ->exists();
+        }
+
+        return !$case->messages()
+            ->whereIn('author', ['agent', 'whatsapp_app'])
+            ->where('created_at', '>=', now()->subHours(12))
+            ->exists();
+    }
+
+    public function canAnswerPostOrderMessage(SupportCase $case, string $rawMessage, ?string $choice = null, ?array $location = null): bool
+    {
+        if (!$this->isPostOrderAssistEligibleCase($case)) {
+            return false;
+        }
+
+        if (is_string($choice) && str_starts_with($choice, 'support:media:')) {
+            return false;
+        }
+
+        if ($choice === null && $location === null && $this->detect($rawMessage) !== null) {
+            return false;
+        }
+
+        // Delivery orders without an assigned branch ask the customer for their own GPS/address; never intercept GPS there.
+        if ($location !== null) {
+            return $case->agencia_id !== null;
+        }
+
+        if ($choice !== null && $choice !== '') {
+            return (bool) preg_match('/^support:(?:prod|branch):\d+$/', $choice)
+                || in_array($choice, [
+                    'support:greet:branches',
+                    'support:greet:hours',
+                    'support:greet:products',
+                    'support:product:branches',
+                    'support:product:hours',
+                    'support:product:promotions',
+                ], true);
+        }
+
+        $norm = $this->language->normalize(mb_substr($rawMessage, 0, 500));
+        if ($norm === '' || in_array($norm, ['0', 'menu'], true)) {
+            return false;
+        }
+
+        // Let cashier handle direct order-coordination, payment proof, or delivery home-address messages.
+        if (preg_match(
+            '/\b(mi\s+pedido|el\s+pedido|del\s+pedido|sobre\s+el\s+pedido|ya\s+voy|estoy\s+yendo|en\s+camino|paso\s+a\s+recoger|voy\s+a\s+recoger|ya\s+pague|ya\s+transferi|transferencia|comprobante|confirmen\w*|me\s+confirma\w*|esta\s+listo|cambiar\s+el\s+pedido|cancelar|anular|mi\s+direccion\s+es|vivo\s+en|envien\w*\s+a)\b/',
+            $norm
+        )) {
+            return false;
+        }
+
+        $intents = $this->language->detect($norm);
+        if (array_intersect($intents, ['urgencia', 'farmaceutica', 'manipulacion', 'queja', 'humano', 'seguimiento', 'pedido'])) {
+            return false;
+        }
+
+        $catalog = app(WhatsAppProductCatalog::class);
+        if ($catalog->hasRestrictedMatch($rawMessage)) {
+            return false;
+        }
+
+        $memory = $case->whatsapp_context_expires_at?->isFuture() ? ($case->whatsapp_context ?? []) : [];
+        if (($memory['pending'] ?? null) === 'presentation' && (ctype_digit($norm) || preg_match('/\bel de \d+\b/', $norm))) {
+            return true;
+        }
+        if (($memory['pending'] ?? null) === 'product_branch'
+            && ($this->directory->match($norm, $this->directory->active())->isNotEmpty() || preg_match('/\b(todas|en que sucursal)\b/', $norm))) {
+            return true;
+        }
+        if (!empty($memory['ambiguous_time']) && preg_match('/^(a[ .]*m[ .]*|p[ .]*m[ .]*|de la manana|de la tarde|de la noche)$/', $norm)) {
+            return true;
+        }
+        if (!empty($memory['product_id']) && (
+            in_array('precio', $intents, true)
+            || preg_match('/^(?:el\s+)?precio\b|\bcuanto\s+(?:cuesta|vale|sale)\b|\ben\s+que\s+sucursal(?:es)?\b/', $norm)
+        )) {
+            return true;
+        }
+
+        if (array_intersect($intents, ['direccion', 'horario', 'abierta', 'sucursales', 'cercana', 'promociones', 'pagos', 'delivery'])) {
+            // If delivery order (no branch yet) and customer writes a street without asking a question about branches/farmacia, let staff read it.
+            if ($case->agencia_id === null && $intents === ['direccion']
+                && !preg_match('/\b(sucur[sz]al\w*|farmacia\w*|donde\s+queda\w*|donde\s+estan|ubicacion\s+de|direccion\s+de)\b/', $norm)) {
+                return false;
+            }
+            return true;
+        }
+
+        if (array_intersect($intents, ['producto', 'disponibilidad', 'precio'])) {
+            return $catalog->search($rawMessage)->isNotEmpty();
+        }
+
+        // Also allow direct OTC product name query without explicit verb (e.g. "Ensure Advance chocolate") when catalog matches cleanly
+        if ($intents === ['desconocida'] && mb_strlen($norm) >= 4 && $catalog->search($rawMessage)->isNotEmpty()) {
+            return true;
+        }
+
+        return false;
     }
 
     private function detectOrder(string $text): ?array
@@ -163,8 +327,19 @@ class WhatsAppOrderIntake
         if ($displayCode !== null && $displayCode !== '') {
             $detailLines[] = "• Código de registro: *{$displayCode}*";
         }
+        $branchLabel = $branch ? WhatsAppBranchDirectory::proseName($branch) : null;
         if ($branch) {
-            $detailLines[] = "• Sucursal asignada: *{$branch->nombre}*";
+            $detailLines[] = "• Sucursal asignada: *{$branchLabel}*";
+            $address = trim((string) $branch->direccion);
+            if ($address !== '') {
+                $detailLines[] = "• Dirección: {$address}";
+            }
+            if ($schedule = $this->directory->briefSchedule($branch)) {
+                $detailLines[] = "• Horario: {$schedule}";
+            }
+            if ($mapUrl = $this->directory->mapUrl($branch)) {
+                $detailLines[] = "• Ubicación GPS: {$mapUrl}";
+            }
         } elseif ($isDelivery) {
             $detailLines[] = '• Modalidad: *Envío a domicilio (pendiente de designación de sucursal)*';
         } else {
@@ -179,13 +354,13 @@ class WhatsAppOrderIntake
             $reply = "Estimado(a) cliente, le informamos que hemos recepcionado satisfactoriamente su solicitud de pedido{$codePhrase} en *Farmacias Santidad Divina*.\n\n"
                 . "📋 *Detalle de recepción:*\n"
                 . implode("\n", $detailLines) . "\n\n"
-                . "Su requerimiento ha sido derivado a la bandeja de atención de la sucursal *{$branch->nombre}*. En breve, nuestro personal verificará la disponibilidad física en sala y se comunicará con usted por este medio para confirmar su pedido y coordinar la entrega.";
+                . "Su requerimiento ha sido derivado a la bandeja de atención de la sucursal *{$branchLabel}*. En breve, nuestro personal verificará la disponibilidad física en sala y se comunicará con usted por este medio para confirmar su pedido y coordinar la entrega.";
             if ($closedNote = $this->closedBranchScheduleNote($branch, $activeBranches)) {
                 $reply .= "\n\n" . $closedNote;
             }
             $reason = $displayCode
-                ? "Pedido {$displayCode} recepcionado en {$branch->nombre}"
-                : "Pedido recepcionado en {$branch->nombre}";
+                ? "Pedido {$displayCode} recepcionado en {$branchLabel}"
+                : "Pedido recepcionado en {$branchLabel}";
         } else {
             $reply = "Estimado(a) cliente, le informamos que hemos recepcionado satisfactoriamente su solicitud de pedido{$codePhrase} en *Farmacias Santidad Divina*.\n\n"
                 . "📋 *Detalle de recepción:*\n"
@@ -204,7 +379,7 @@ class WhatsAppOrderIntake
             'order_number' => $displayCode,
             'customer_name' => $order?->customer_name,
             'branch_id' => $branch ? (int) $branch->id : null,
-            'branch_name' => $branch?->nombre,
+            'branch_name' => $branchLabel,
             'is_delivery' => $isDelivery,
             'reason' => $reason,
             'reply' => $reply,
@@ -240,11 +415,12 @@ class WhatsAppOrderIntake
             ];
         }
 
+        $branchLabel = WhatsAppBranchDirectory::proseName($branch);
         $followUp = $extraQuestion !== ''
             ? "Su requerimiento ya fue derivado a la bandeja de atención de dicha sucursal; en breve nuestro personal revisará su mensaje y le responderá personalmente por este medio."
             : "Por favor, detállenos su consulta o requerimiento a continuación; su conversación ya fue asignada a la bandeja de atención de dicha sucursal y nuestro personal le responderá a la brevedad.";
 
-        $reply = "Estimado(a) cliente, confirmamos la recepción de su solicitud de atención dirigida a la sucursal *{$branch->nombre}* de *Farmacias Santidad Divina*.\n\n{$followUp}";
+        $reply = "Estimado(a) cliente, confirmamos la recepción de su solicitud de atención dirigida a la sucursal *{$branchLabel}* de *Farmacias Santidad Divina*.\n\n{$followUp}";
         if ($closedNote = $this->closedBranchScheduleNote($branch, $activeBranches)) {
             $reply .= "\n\n" . $closedNote;
         }
@@ -255,9 +431,9 @@ class WhatsAppOrderIntake
             'order_number' => null,
             'customer_name' => null,
             'branch_id' => (int) $branch->id,
-            'branch_name' => $branch->nombre,
+            'branch_name' => $branchLabel,
             'is_delivery' => false,
-            'reason' => "Consulta dirigida a sucursal {$branch->nombre}",
+            'reason' => "Consulta dirigida a sucursal {$branchLabel}",
             'reply' => $reply,
         ];
     }
@@ -325,9 +501,9 @@ class WhatsAppOrderIntake
         });
 
         $alt = $open24h && (int) $open24h->id !== (int) $branch->id
-            ? " (en este momento se encuentra en atención *{$open24h->nombre}*)"
+            ? ' (en este momento se encuentra en atención *' . WhatsAppBranchDirectory::proseName($open24h) . '*)'
             : '';
 
-        return "⏰ *Nota de horario:* Actualmente la sucursal *{$branch->nombre}* se encuentra fuera de su horario habitual de atención, por lo que su personal procesará este mensaje al iniciar su turno{$alt}.";
+        return '⏰ *Nota de horario:* Actualmente la sucursal *' . WhatsAppBranchDirectory::proseName($branch) . "* se encuentra fuera de su horario habitual de atención, por lo que su personal procesará este mensaje al iniciar su turno{$alt}.";
     }
 }

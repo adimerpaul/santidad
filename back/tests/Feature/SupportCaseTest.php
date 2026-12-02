@@ -2889,4 +2889,131 @@ class SupportCaseTest extends TestCase
             'meta' => ['sucursal_id' => $branch],
         ]);
     }
+
+    public function test_order_reception_includes_branch_address_and_allows_post_order_informational_ai_while_staying_pending_manual(): void
+    {
+        config([
+            'services.whatsapp_webhook.bot_enabled' => true,
+            'services.whatsapp_webhook.access_token' => 'test-graph-token',
+            'services.whatsapp_webhook.catalog_price_channel' => 'physical',
+        ]);
+        Http::fake(['https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.out.127']]], 200)]);
+
+        if (!Schema::hasColumn('products', 'cantidadSucursal2')) {
+            Schema::table('products', function (Blueprint $table) {
+                $table->integer('cantidadSucursal2')->default(0);
+            });
+        }
+
+        DB::table('agencias')->where('id', 1)->update([
+            'nombre' => 'FCIA SANTIDAD-DIVINA S.R.L. 1',
+            'direccion' => 'Velazco Galvarro Nº 2268 entre Santa Barbara y Arce',
+            'horario' => '24 horas',
+            'latitud' => '-17.9690',
+            'longitud' => '-67.1140',
+            'status' => 'ACTIVO',
+        ]);
+        DB::table('agencias')->where('id', 2)->update([
+            'nombre' => 'FCIA SANTIDAD-DIVINA S.R.L. 2',
+            'direccion' => 'San Felipe Nº 500 esq. Pisagua',
+            'horario' => '08:00 a 22:00',
+            'status' => 'ACTIVO',
+        ]);
+
+        DB::table('products')->insert([
+            'nombre' => 'ENSURE ADVANCE CHOCOLATE LATA X 400 G',
+            'marca' => 'ABBOTT',
+            'activo' => 'ACTIVO',
+            'whatsapp_classification' => 'otc',
+            'precio' => 175.00,
+            'cantidadSucursal1' => 6,
+            'cantidadSucursal2' => 4,
+        ]);
+
+        $order = $this->order('PEDIDOWEB_Nº127', 'web', 1);
+        $order->update([
+            'total' => 168.20,
+            'meta' => ['sucursal_id' => 1, 'sucursal_nombre' => 'FCIA SANTIDAD-DIVINA S.R.L. 1'],
+        ]);
+
+        $orderText = "*PEDIDO WEB: PEDIDOWEB_Nº127*\n"
+            . "📅 Fecha: 02/12/2026 08:01\n"
+            . "📍 Sucursal: FCIA SANTIDAD-DIVINA S.R.L. 1\n\n"
+            . "*PRODUCTOS*\n"
+            . "1. ENSURE ADVANCE FRESA LATA X 400 G\n"
+            . "    1 x Bs 168.20 = Bs 168.20\n\n"
+            . "────────────\n"
+            . "*TOTAL: Bs 168.20*\n\n"
+            . "Por favor, confirmen mi pedido. ¡Gracias!";
+
+        $sender = '59176543210';
+        $this->postWhatsAppText('wamid.p127.1', $orderText, sender: $sender)->assertOk();
+
+        $case = SupportCase::where('order_id', $order->id)->firstOrFail();
+        $receiptReply = $this->lastBotText();
+        $this->assertSame('manual', $case->mode);
+        $this->assertSame('pending', $case->status);
+        $this->assertSame(1, (int) $case->agencia_id);
+        $this->assertStringContainsString('*SANTIDAD DIVINA 1*', $receiptReply);
+        $this->assertStringNotContainsString('FCIA SANTIDAD-DIVINA S.R.L. 1', $receiptReply);
+        $this->assertStringContainsString('Velazco Galvarro Nº 2268 entre Santa Barbara y Arce', $receiptReply);
+        $this->assertStringContainsString('https://www.google.com/maps/search/', $receiptReply);
+
+        // La sucursal 1 lo ve como Nuevo (new_count = 1)
+        $this->authenticate(2);
+        $this->getJson('/api/support/summary')
+            ->assertOk()
+            ->assertJsonPath('new_count', 1);
+
+        // 1. Cliente pregunta "Disculpe la dirección" mientras nadie humano respondió aún -> responde la dirección de SANTIDAD DIVINA 1 y sigue Nuevo/manual
+        $this->travel(30)->seconds();
+        $this->postWhatsAppText('wamid.p127.2', 'Disculpe la dirección', sender: $sender)->assertOk();
+
+        $case->refresh();
+        $this->assertSame('manual', $case->mode);
+        $this->assertSame('pending', $case->status);
+        $this->assertStringContainsString('SANTIDAD DIVINA 1', $this->lastBotText());
+        $this->assertStringContainsString('Velazco Galvarro Nº 2268 entre Santa Barbara y Arce', $this->lastBotText());
+        $this->getJson('/api/support/summary')->assertJsonPath('new_count', 1);
+
+        // 2. Cliente pregunta en qué sucursal hay otro producto y su precio -> la IA/bot responde sin quitar el estado Nuevo/manual
+        $this->travel(30)->seconds();
+        $this->postWhatsAppText('wamid.p127.3', '¿En qué sucursal hay Ensure Advance Chocolate?', sender: $sender)->assertOk();
+        $this->assertStringContainsString('ENSURE ADVANCE CHOCOLATE LATA X 400 G', $this->lastBotText());
+        $this->assertStringContainsString('SANTIDAD DIVINA 1', $this->lastBotText());
+        $this->assertStringContainsString('SANTIDAD DIVINA 2', $this->lastBotText());
+
+        $this->travel(20)->seconds();
+        $this->postWhatsAppText('wamid.p127.4', '¿Cuánto cuesta Ensure Advance Chocolate?', sender: $sender)->assertOk();
+        $this->travel(10)->seconds();
+        $this->postWhatsAppText('wamid.p127.5', 'SANTIDAD DIVINA 2', choice: 'support:branch:2', sender: $sender)->assertOk();
+        $this->assertStringContainsString('175,00', $this->lastBotText());
+
+        $case->refresh();
+        $this->assertSame('manual', $case->mode);
+        $this->assertSame('pending', $case->status);
+        $this->getJson('/api/support/summary')->assertJsonPath('new_count', 1);
+
+        // 3. Mensaje de coordinación del pedido ("Ya voy en 10 minutos, me confirman por favor") -> el bot NO interviene
+        $botMessagesBefore = $case->messages()->where('author', 'bot')->count();
+        $this->travel(20)->seconds();
+        $this->postWhatsAppText('wamid.p127.6', 'Ya voy en 10 minutos, me confirman por favor', sender: $sender)->assertOk();
+        $this->assertSame($botMessagesBefore, $case->messages()->where('author', 'bot')->count());
+
+        // 4. En cuanto el personal de la sucursal responde al cliente, el caso pasa a open y el bot ya no interviene más
+        $this->authenticate(2);
+        $this->postJson("/api/support/cases/{$case->id}/whatsapp-replies", [
+            'text' => '¡Buen día! Sí, ya separamos su pedido PEDIDOWEB_Nº127, lo esperamos.',
+            'request_id' => (string) \Illuminate\Support\Str::uuid(),
+        ])->assertCreated();
+
+        $case->refresh();
+        $this->assertSame('open', $case->status);
+        $this->getJson('/api/support/summary')->assertJsonPath('new_count', 0);
+
+        $botMessagesAfterAgent = $case->messages()->where('author', 'bot')->count();
+        $this->travel(20)->seconds();
+        $this->postWhatsAppText('wamid.p127.7', 'Disculpe la dirección', sender: $sender)->assertOk();
+        $this->assertSame($botMessagesAfterAgent, $case->messages()->where('author', 'bot')->count());
+    }
 }

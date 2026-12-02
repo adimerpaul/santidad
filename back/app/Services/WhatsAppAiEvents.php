@@ -37,6 +37,11 @@ class WhatsAppAiEvents
                 && !hash_equals((string) $event->lease_hash, hash('sha256', $lease))), 409);
             $message = $this->bot->currentInbound($case, $event->message_id);
             $payload = json_decode(Crypt::decryptString($event->payload), true);
+            if ($case->mode === 'manual'
+                && !app(WhatsAppOrderIntake::class)->canAnswerPostOrderMessage($case, $message->text, $payload['choice'] ?? null, $payload['location'] ?? null)) {
+                DB::table('whatsapp_ai_events')->where('id', $id)->update(['state' => 'cancelled', 'updated_at' => now()]);
+                return ['skip' => true];
+            }
             DB::table('whatsapp_ai_events')->where('id', $id)->update([
                 'state' => 'processing', 'lease_hash' => hash('sha256', $lease), 'lease_until' => now()->addSeconds(90),
                 'context_hash' => WhatsAppSupportBot::fingerprint($case), 'updated_at' => now(),

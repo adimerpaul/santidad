@@ -47,6 +47,10 @@ class WhatsAppSupportBot
             if (!$inbound) {
                 return;
             }
+            if ($original->mode === 'manual'
+                && !app(WhatsAppOrderIntake::class)->canAnswerPostOrderMessage($original, $inbound->text, $choice, $location)) {
+                return;
+            }
             if ($ai && $directReply) {
                 $plan = $this->conversation->plan($original, $inbound->text, $choice, $location, $topics);
                 $grounding = $this->toolkit->courtesyGrounding($inbound->text);
@@ -70,6 +74,11 @@ class WhatsAppSupportBot
                     }
                 }
                 [$step, $replies] = $this->composer->compose($case, $inbound->text, $choice, $plan, $tone);
+                if ($case->mode === 'manual') {
+                    if ($step === null || ($plan['indicator'] ?? null) === 'human' || !empty($plan['context']['unknown'])) {
+                        return null;
+                    }
+                }
                 // Reservar antes de la red impide reenvíos tras un timeout o caída del proceso.
                 $hasPayloadCol = SupportMessage::hasPayloadColumn();
                 $storedImage = $plan['product_image_name'] ?? ($plan['product_image'] ?? null);
@@ -124,6 +133,28 @@ class WhatsAppSupportBot
                 }
                 $plan = $reservation['plan'];
                 $step = $reservation['step'];
+                if ($case->mode === 'manual') {
+                    if ($state === 'accepted') {
+                        $case->whatsapp_bot_step = $step;
+                        $prevCtx = is_array($case->whatsapp_context) ? $case->whatsapp_context : [];
+                        $nextCtx = $this->composer->context($plan, $step);
+                        $preserved = array_filter([
+                            'post_order_assist' => $prevCtx['post_order_assist'] ?? true,
+                            'order_intake_after_id' => $prevCtx['order_intake_after_id'] ?? null,
+                            'order_branch_id' => $prevCtx['order_branch_id'] ?? ($case->agencia_id ? (int) $case->agencia_id : null),
+                        ], fn ($v) => $v !== null);
+                        if (empty($nextCtx['branch_id']) && !empty($preserved['order_branch_id']) && empty($nextCtx['pending'])) {
+                            $nextCtx['branch_id'] = $preserved['order_branch_id'];
+                            $nextCtx['branch_confirmed'] = true;
+                        }
+                        $merged = array_replace($nextCtx, $preserved);
+                        $case->whatsapp_context = $merged ?: null;
+                        $retention = max(1, min(168, (int) config('services.whatsapp_webhook.context_hours', 48)));
+                        $case->whatsapp_context_expires_at = $merged ? now()->addHours($retention) : null;
+                        $case->save();
+                    }
+                    return;
+                }
                 $indicator = $plan['indicator'] ?? (in_array($step, ['branch', 'product', 'order'], true) ? 'waiting' : 'automatic');
                 $case->whatsapp_indicator = $reservation['ai'] && $indicator === 'automatic' ? 'ai' : $indicator;
                 $case->whatsapp_handoff_reason = $plan['reason'] ?? null;
@@ -163,9 +194,16 @@ class WhatsAppSupportBot
 
     public function canRespond(SupportCase $case): bool
     {
-        return $this->enabled() && $case->mode === 'bot' && $case->status !== 'resolved'
-            && $case->whatsapp_phone_id === $this->whatsapp->phoneId() && $case->whatsapp_recipient
-            && $case->whatsapp_last_inbound > now()->timestamp - 86400;
+        if (!$this->enabled() || $case->status === 'resolved'
+            || $case->whatsapp_phone_id !== $this->whatsapp->phoneId() || !$case->whatsapp_recipient
+            || $case->whatsapp_last_inbound <= now()->timestamp - 86400) {
+            return false;
+        }
+        if ($case->mode === 'bot') {
+            return true;
+        }
+
+        return app(WhatsAppOrderIntake::class)->isPostOrderAssistEligibleCase($case);
     }
 
     public function currentInbound(SupportCase $case, int $inboundId): ?SupportMessage

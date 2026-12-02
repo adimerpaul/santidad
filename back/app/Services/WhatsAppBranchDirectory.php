@@ -362,9 +362,43 @@ class WhatsAppBranchDirectory
         return [$date, $time, null];
     }
 
+    public function mapUrl(Agencia $branch): ?string
+    {
+        $map = trim((string) $branch->gps);
+        if (!filter_var($map, FILTER_VALIDATE_URL) || parse_url($map, PHP_URL_SCHEME) !== 'https') {
+            $map = is_numeric($branch->latitud) && is_numeric($branch->longitud)
+                && abs((float) $branch->latitud) <= 90 && abs((float) $branch->longitud) <= 180
+                ? 'https://www.google.com/maps/search/?api=1&query=' . rawurlencode("$branch->latitud,$branch->longitud")
+                : '';
+        }
+
+        return $map !== '' ? $map : null;
+    }
+
+    public function briefSchedule(Agencia $branch, ?CarbonImmutable $date = null): ?string
+    {
+        $reported = $this->reportedSchedule($branch);
+        if ($reported !== '') {
+            return $reported;
+        }
+
+        $windows = $this->scheduled($branch, $date ?? CarbonImmutable::now(self::ZONE));
+        if ($windows === null) {
+            return null;
+        }
+        if (in_array(['00:00', '24:00'], $windows, true)) {
+            return 'Atención las 24 horas';
+        }
+        if ($windows) {
+            return implode(' · ', array_map(fn ($w) => "{$w[0]} a {$w[1]}", $windows));
+        }
+
+        return null;
+    }
+
     public function details(Agencia $branch, bool $schedule, bool $address): string
     {
-        $lines = ["*$branch->nombre*"];
+        $lines = ['*' . self::proseName($branch) . '*'];
         if ($schedule) {
             $text = $this->reportedSchedule($branch);
             if ($text) {
@@ -386,14 +420,7 @@ class WhatsAppBranchDirectory
         }
         if ($address) {
             $lines[] = 'Dirección: ' . (trim((string) $branch->direccion) ?: 'por confirmar.');
-            $map = trim((string) $branch->gps);
-            if (!filter_var($map, FILTER_VALIDATE_URL) || parse_url($map, PHP_URL_SCHEME) !== 'https') {
-                $map = is_numeric($branch->latitud) && is_numeric($branch->longitud)
-                    && abs((float) $branch->latitud) <= 90 && abs((float) $branch->longitud) <= 180
-                    ? 'https://www.google.com/maps/search/?api=1&query=' . rawurlencode("$branch->latitud,$branch->longitud")
-                    : '';
-            }
-            if ($map) {
+            if ($map = $this->mapUrl($branch)) {
                 $lines[] = 'Mapa: ' . $map;
             }
         }
@@ -412,7 +439,7 @@ class WhatsAppBranchDirectory
         $message = $heading;
 
         foreach ($branches as $branch) {
-            $name = Str::squish(str_replace('*', '', $branch->nombre));
+            $name = Str::squish(str_replace('*', '', self::proseName($branch)));
             $address = Str::squish((string) $branch->direccion) ?: 'Por confirmar';
             $hours = '';
             if (!$addressOnly) {

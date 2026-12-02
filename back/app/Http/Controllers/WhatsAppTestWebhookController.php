@@ -123,7 +123,7 @@ class WhatsAppTestWebhookController extends Controller
                     }
 
                     $name = $this->customerName((array) ($value['contacts'] ?? []), $contact);
-                    $stored = $this->storeInboxMessage($event, $contact, $name, $text, $message['timestamp'] ?? null, $botEnabled, $mediaPayload);
+                    $stored = $this->storeInboxMessage($event, $contact, $name, $text, $message['timestamp'] ?? null, $botEnabled, $mediaPayload, $choice, $location);
                     if ($stored === null) {
                         continue;
                     }
@@ -237,14 +237,27 @@ class WhatsAppTestWebhookController extends Controller
         return self::UNKNOWN_CONTACT;
     }
 
-    private function storeInboxMessage(array $event, string $contact, string $name, string $text, mixed $timestamp, bool $botEnabled, ?array $mediaPayload = null): ?array
-    {
-        return DB::transaction(function () use ($event, $contact, $name, $text, $timestamp, $botEnabled, $mediaPayload) {
+    private function storeInboxMessage(
+        array $event,
+        string $contact,
+        string $name,
+        string $text,
+        mixed $timestamp,
+        bool $botEnabled,
+        ?array $mediaPayload = null,
+        ?string $choice = null,
+        ?array $location = null,
+    ): ?array {
+        return DB::transaction(function () use ($event, $contact, $name, $text, $timestamp, $botEnabled, $mediaPayload, $choice, $location) {
             // El registro del evento y el mensaje se confirman juntos para admitir reintentos de Meta.
             if (!DB::table('whatsapp_test_events')->insertOrIgnore($event)) {
                 $message = SupportMessage::where('whatsapp_event_key', $event['event_key'])->first();
                 $case = $message ? SupportCase::find($message->support_case_id) : null;
-                return $case && $message->author === 'customer' && $botEnabled ? [$case, $message->id, $message->id] : null;
+                $canRetryBot = $case && $message->author === 'customer' && $botEnabled && (
+                    $case->mode === 'bot'
+                    || app(\App\Services\WhatsAppOrderIntake::class)->canAnswerPostOrderMessage($case, $message->text, $choice, $location)
+                );
+                return $canRetryBot ? [$case, $message->id, $message->id] : null;
             }
 
             $threadKey = hash('sha256', $event['phone_number_id'] . ':' . $contact);
@@ -335,7 +348,27 @@ class WhatsAppTestWebhookController extends Controller
             $message->whatsapp_event_key = $event['event_key'];
             $message->save();
 
-            $inboundId = $deliverToBot && $case->mode === 'bot' ? $message->id : null;
+            $canAnswerPostOrder = $deliverToBot && $case->mode === 'manual'
+                && app(\App\Services\WhatsAppOrderIntake::class)->canAnswerPostOrderMessage($case, $text, $choice, $location);
+            if ($canAnswerPostOrder) {
+                $existingCtx = is_array($case->whatsapp_context) ? $case->whatsapp_context : [];
+                if (empty($existingCtx['post_order_assist']) || ($case->agencia_id && empty($existingCtx['order_branch_id']))) {
+                    $existingCtx['post_order_assist'] = true;
+                    if ($case->agencia_id) {
+                        $existingCtx['order_branch_id'] = (int) $case->agencia_id;
+                        if (empty($existingCtx['branch_id']) && empty($existingCtx['pending'])) {
+                            $existingCtx['branch_id'] = (int) $case->agencia_id;
+                            $existingCtx['branch_confirmed'] = true;
+                        }
+                    }
+                    $case->whatsapp_context = $existingCtx;
+                    $retention = max(1, min(168, (int) config('services.whatsapp_webhook.context_hours', 48)));
+                    $case->whatsapp_context_expires_at = now()->addHours($retention);
+                    $case->save();
+                }
+            }
+
+            $inboundId = $deliverToBot && ($case->mode === 'bot' || $canAnswerPostOrder) ? $message->id : null;
 
             return [$case, $inboundId, $message->id];
         }, 3);

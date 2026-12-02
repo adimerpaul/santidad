@@ -504,8 +504,8 @@ class WhatsAppAiToolkit
                 ->filter(fn (Agencia $b) => $this->catalog->availability($product, $b, $quantity) === true)
                 ->values();
             if ($askAllBranches && !$priceAsked) {
-                $names = $branchesWithStock->pluck('nombre');
-                $only = $names->count() === 1 ? $branches->firstWhere('nombre', $names->first()) : null;
+                $names = $branchesWithStock->map(fn (Agencia $b) => WhatsAppBranchDirectory::proseName($b))->values();
+                $only = $branchesWithStock->count() === 1 ? $branchesWithStock->first() : null;
                 $memory['branch_id'] = $only?->id;
                 $memory['branch_confirmed'] = $only !== null;
                 $details = $names->isNotEmpty()
@@ -865,6 +865,10 @@ class WhatsAppAiToolkit
         if ($allowRemembered && !empty($memory['branch_id']) && preg_match('/^y\b|\b(ahi|alli|esa|ese)\b/', $normalizedRaw)) {
             return $branches->firstWhere('id', (int) $memory['branch_id']);
         }
+        if (!empty($memory['order_branch_id'])
+            && !preg_match('/\b(sucur[sz]ales|direcciones|ubicaciones|todas|cuales|abiertas|otra|otro|esa\s+no|ese\s+no|ahi\s+no|alli\s+no)\b/', $normalizedRaw)) {
+            return $branches->firstWhere('id', (int) $memory['order_branch_id']);
+        }
 
         return null;
     }
@@ -1032,9 +1036,11 @@ class WhatsAppAiToolkit
             'restriccion' => 'Informar solo precio, disponibilidad y sucursal. No describir usos, síntomas, dosis ni recomendar.',
         ] : [];
         $branch = !empty($ctx['branch_id']) ? $this->directory->active()->firstWhere('id', (int) $ctx['branch_id']) : null;
-        $availableBranches = $this->directory->active()
+        $branchesWithStockModels = $this->directory->active()
             ->filter(fn (Agencia $b) => $this->catalog->availability($product, $b, $quantity) === true)
-            ->pluck('nombre')
+            ->values();
+        $availableBranches = $branchesWithStockModels
+            ->map(fn (Agencia $b) => WhatsAppBranchDirectory::proseName($b))
             ->values()
             ->all();
 
@@ -1053,10 +1059,9 @@ class WhatsAppAiToolkit
                 ];
             }
 
-            $branchDetails = $this->directory->active()
-                ->filter(fn (Agencia $b) => in_array($b->nombre, $availableBranches, true))
+            $branchDetails = $branchesWithStockModels
                 ->map(fn (Agencia $b) => [
-                    'nombre' => $b->nombre,
+                    'nombre' => WhatsAppBranchDirectory::proseName($b),
                     'direccion' => trim((string) $b->direccion) ?: null,
                 ])->values()->all();
 
@@ -1177,7 +1182,7 @@ class WhatsAppAiToolkit
                     ->all();
             }
 
-            $row = ['nombre' => $b->nombre];
+            $row = ['nombre' => WhatsAppBranchDirectory::proseName($b)];
             if ($includeAddress || ($selected && $isOpen === true)) {
                 $row['direccion'] = trim((string) $b->direccion) ?: null;
             }
@@ -1203,7 +1208,7 @@ class WhatsAppAiToolkit
 
         $isRightNow = empty($ctx['time']) && (empty($ctx['date']) || $date->isSameDay($now));
         if (count($items) === 1 && ($items[0]['abierta_en_consulta'] ?? null) === true && empty($items[0]['direccion'])) {
-            $singleBranchModel = $branches->firstWhere('nombre', $items[0]['nombre']);
+            $singleBranchModel = $branches->first(fn (Agencia $m) => WhatsAppBranchDirectory::proseName($m) === $items[0]['nombre']);
             if ($singleBranchModel && trim((string) $singleBranchModel->direccion) !== '') {
                 $items[0]['direccion'] = trim((string) $singleBranchModel->direccion);
             }

@@ -18,7 +18,7 @@ class WhatsAppReplyComposer
     {
         [$text, $step, $interactive, $followUps] =
             ($plan['reply'] ?? $this->nextReply($case->whatsapp_bot_step, $message, $choice)) + [2 => null, 3 => []];
-        if ($plan && ($plan['introduce'] ?? true) && $case->whatsapp_bot_step === null) {
+        if ($plan && ($plan['introduce'] ?? true) && $case->whatsapp_bot_step === null && $case->mode === 'bot') {
             $text = "¡Hola! 😊 Qué gusto saludarte, te atiende *Farmacias Santidad Divina*.\n\n" . $text;
         } elseif ($tone === 'cordial' && ($plan['introduce'] ?? true)) {
             $text = "Con gusto.\n\n" . $text;

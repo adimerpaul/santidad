@@ -29,6 +29,10 @@ class CloudflareWhatsAppDispatcher
         if (!$message) {
             return true;
         }
+        if ($case->mode === 'manual'
+            && !app(WhatsAppOrderIntake::class)->canAnswerPostOrderMessage($case, $message->text, $choice, $location)) {
+            return true;
+        }
         if ($existing?->state === 'fallback') {
             return false;
         }
