@@ -81,7 +81,7 @@
               color="blue-grey-7"
               :loading="loading"
               aria-label="Actualizar conversaciones"
-              @click="refresh"
+              @click="refreshFromToolbar"
             >
               <q-tooltip>Actualizar bandeja</q-tooltip>
             </q-btn>
@@ -1063,6 +1063,11 @@ function refresh () {
   if (selectedId.value) loadDetail(selectedId.value)
 }
 
+function refreshFromToolbar () {
+  refresh()
+  if (!demo.value) window.dispatchEvent(new CustomEvent('support-summary-refresh'))
+}
+
 function clearSelection () {
   detailRequest++
   selectedId.value = null
@@ -1085,6 +1090,7 @@ function confirmDeleteChat () {
         if (key.startsWith(`${id}:`)) delete drafts.value[key]
       })
       replyAttempts.delete(`${id}:reply`)
+      conversations.value = conversations.value.filter(item => item.id !== id)
       if (selectedId.value === id) clearSelection()
     })
   })
@@ -1099,8 +1105,10 @@ async function runAction (request, apply) {
     const { data } = await request()
     if (version === scopeVersion) {
       apply(data)
-      loadCases()
-      window.dispatchEvent(new CustomEvent('support-case-mutated'))
+      if (!liveConnected.value) {
+        loadCases()
+        window.dispatchEvent(new CustomEvent('support-summary-refresh'))
+      }
     }
   } catch (failure) {
     if (version !== scopeVersion) return
@@ -1361,7 +1369,32 @@ watch([search, filter, branchFilter], () => {
 watch(page, loadCases)
 
 let scheduleLiveSync = null
-watch(busy, () => scheduleLiveSync?.())
+watch([busy, loading], () => scheduleLiveSync?.())
+
+function applyLiveChange ({ id, case: chat, messages }) {
+  if (chat && selectedId.value === id && detail.value) {
+    const current = detail.value
+    const merged = new Map(current.messages.map(message => [message.id, message]))
+    for (const message of messages) merged.set(message.id, message)
+    setDetail({
+      ...current,
+      ...chat,
+      order: current.order || chat.order,
+      messages: [...merged.values()].sort((a, b) => a.id - b.id)
+    })
+  } else if (!chat && selectedId.value === id) {
+    clearSelection()
+  }
+
+  const existing = conversations.value.find(item => item.id === id)
+  const matching = chat && (filter.value === 'all' || chat.status === filter.value) &&
+    (!isAdmin.value || branchFilter.value === null || (Number(chat.branch_id) || 0) === Number(branchFilter.value)) &&
+    normalize(`${chat.name} ${chat.order?.number || ''}`).includes(normalize(search.value.trim()))
+  if (!existing && (!matching || page.value > 1)) return
+  const rows = conversations.value.filter(item => item.id !== id)
+  if (matching) rows.push(chat)
+  conversations.value = rows.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id - a.id).slice(0, 25)
+}
 
 watch(() => route.query.case, caseParam => {
   const numericId = Number.parseInt(caseParam, 10)
@@ -1378,12 +1411,16 @@ watch([() => store.user?.id, demo],
     if (!api || !userId || isDemo) return
 
     const changed = new Set()
+    const pendingChanges = []
     let active = true
     let catchUp = false
     let timer
     let syncing = false
 
     function schedule () {
+      if (active && !busy.value && !loading.value && !syncing) {
+        for (const change of pendingChanges.splice(0)) applyLiveChange(change)
+      }
       if (!active || timer || syncing || busy.value || (!catchUp && !changed.size)) return
       timer = setTimeout(async () => {
         timer = undefined
@@ -1403,6 +1440,11 @@ watch([() => store.user?.id, demo],
     }
 
     function onMessagesUpdated (e) {
+      if (Array.isArray(e?.detail?.changes)) {
+        pendingChanges.push(...e.detail.changes)
+        schedule()
+        return
+      }
       const ids = e?.detail?.ids
       if (Array.isArray(ids) && ids.length) {
         ids.forEach(id => changed.add(Number(id)))

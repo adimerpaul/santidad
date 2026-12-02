@@ -586,7 +586,7 @@ export default {
       supportSoundMuted: isSupportSoundMuted(),
       supportSeenTokens: null,
       supportSummaryTimer: null,
-      supportFallbackInterval: null,
+      supportSummaryRevision: 0,
       baseDocumentTitle: '',
       leftDrawerOpen: false,
       notificaciones: [],
@@ -654,6 +654,10 @@ export default {
     }
   },
   computed: {
+    supportAccount () {
+      const user = this.$store.user
+      return user?.id ? `${user.id}:${user.agencia_id || 0}` : null
+    },
     isAdmin () {
       return this.$store.user && String(this.$store.user.id) === '1'
     },
@@ -719,7 +723,8 @@ export default {
         }
       },
       immediate: true
-    }
+    },
+    supportAccount: 'reconnectSupportForAccount'
   },
   mounted () {
     bindAudioUnlock()
@@ -730,18 +735,13 @@ export default {
     this.fetchSupportSummary(true)
     window.addEventListener('storage', this.handleTerminalCajaStorage)
     window.addEventListener('terminal-caja-changed', this.handleTerminalCajaChanged)
-    window.addEventListener('support-case-mutated', this.handleSupportMutated)
+    window.addEventListener('support-summary-refresh', this.handleSupportMutated)
     window.addEventListener('support-sound-changed', this.handleSupportSoundChanged)
-    this.supportFallbackInterval = setInterval(() => {
-      if (!this.supportLiveConnected && !document.hidden) {
-        this.fetchSupportSummary(false)
-      }
-    }, 25000)
   },
   beforeUnmount () {
     window.removeEventListener('storage', this.handleTerminalCajaStorage)
     window.removeEventListener('terminal-caja-changed', this.handleTerminalCajaChanged)
-    window.removeEventListener('support-case-mutated', this.handleSupportMutated)
+    window.removeEventListener('support-summary-refresh', this.handleSupportMutated)
     window.removeEventListener('support-sound-changed', this.handleSupportSoundChanged)
     this.teardownSupportAlerts()
     if (this.socket) {
@@ -794,71 +794,83 @@ export default {
     },
     fetchSupportSummary (isInitial = false) {
       if (!this.$store.user?.id || !this.$axios) return
+      const revision = this.supportSummaryRevision
       this.$axios.get('support/summary').then(({ data }) => {
-        this.supportNewCount = Number(data?.new_count || 0)
-        this.supportAwaitingCount = Number(data?.awaiting_count || 0)
-        this.supportAttentionCount = Number(data?.attention_count || 0)
-        this.updateDocumentTitleBadge()
-
-        const tokens = Array.isArray(data?.tokens) ? data.tokens : []
-        const latest = data?.latest_urgent || null
-
-        if (isInitial || this.supportSeenTokens === null) {
-          this.supportSeenTokens = new Set(tokens)
-          return
-        }
-
-        const isBrandNewUrgent = latest?.token && !this.supportSeenTokens.has(latest.token)
-        tokens.forEach(tok => this.supportSeenTokens.add(tok))
-        if (this.supportSeenTokens.size > 250) {
-          const recent = Array.from(this.supportSeenTokens).slice(-150)
-          this.supportSeenTokens = new Set(recent)
-        }
-
-        if (isBrandNewUrgent) {
-          playSupportChime(false)
-          if (this.$route.path !== '/atencion-cliente') {
-            this.$q.notify({
-              position: 'top-right',
-              timeout: 5500,
-              color: latest.is_new ? 'red-8' : 'amber-9',
-              textColor: 'white',
-              icon: 'mark_unread_chat_alt',
-              message: `${latest.is_new ? 'Nuevo chat' : 'Mensaje por responder'} · ${latest.name}`,
-              caption: latest.preview || 'Requiere atención del personal',
-              actions: [
-                {
-                  label: 'Ver chat →',
-                  color: 'white',
-                  noCaps: true,
-                  handler: () => {
-                    this.$router.push({ path: '/atencion-cliente', query: { case: latest.id } })
-                  }
-                }
-              ]
-            })
-          }
-        }
+        if (revision === this.supportSummaryRevision) this.applySupportSummary(data, isInitial)
       }).catch(() => {})
     },
-    conectarSupportSocket () {
-      if (!this.socket?.io || !this.$store.user?.id) return
-      const s = markRaw(this.socket.io.socket('/support'))
-      this.supportSocket = s
-      s.auth = async sendCredentials => {
-        try {
-          const { data } = await this.$axios.get('support/realtime-ticket')
-          sendCredentials({ ticket: data.ticket })
-        } catch {
-          sendCredentials({})
+    applySupportSummary (data, isInitial = false) {
+      this.supportSummaryRevision++
+      this.supportNewCount = Number(data?.new_count || 0)
+      this.supportAwaitingCount = Number(data?.awaiting_count || 0)
+      this.supportAttentionCount = Number(data?.attention_count || 0)
+      this.updateDocumentTitleBadge()
+
+      const tokens = Array.isArray(data?.tokens) ? data.tokens : []
+      const latest = data?.latest_urgent || null
+
+      if (isInitial || this.supportSeenTokens === null) {
+        this.supportSeenTokens = new Set(tokens)
+        return
+      }
+
+      const isBrandNewUrgent = latest?.token && !this.supportSeenTokens.has(latest.token)
+      tokens.forEach(tok => this.supportSeenTokens.add(tok))
+      if (this.supportSeenTokens.size > 250) {
+        const recent = Array.from(this.supportSeenTokens).slice(-150)
+        this.supportSeenTokens = new Set(recent)
+      }
+
+      if (isBrandNewUrgent) {
+        playSupportChime(false)
+        if (this.$route.path !== '/atencion-cliente') {
+          this.$q.notify({
+            position: 'top-right',
+            timeout: 5500,
+            color: latest.is_new ? 'red-8' : 'amber-9',
+            textColor: 'white',
+            icon: 'mark_unread_chat_alt',
+            message: `${latest.is_new ? 'Nuevo chat' : 'Mensaje por responder'} · ${latest.name}`,
+            caption: latest.preview || 'Requiere atención del personal',
+            actions: [
+              {
+                label: 'Ver chat →',
+                color: 'white',
+                noCaps: true,
+                handler: () => {
+                  this.$router.push({ path: '/atencion-cliente', query: { case: latest.id } })
+                }
+              }
+            ]
+          })
         }
       }
-      s.on('support_messages', (ids) => {
-        window.dispatchEvent(new CustomEvent('support-messages-updated', { detail: { ids } }))
-        this.scheduleSupportSummary()
+    },
+    conectarSupportSocket () {
+      if (this.supportSocket || !this.socket?.io || !this.$store.user?.id) return
+      const s = markRaw(this.socket.io.socket('/support'))
+      this.supportSocket = s
+      const authenticate = async sendCredentials => {
+        try {
+          const { data } = await this.$axios.get('support/realtime-ticket')
+          if (s.auth === authenticate) sendCredentials({ ticket: data.ticket })
+        } catch {
+          if (s.auth === authenticate) sendCredentials({})
+        }
+      }
+      s.auth = authenticate
+      s.on('support_messages', (ids, update) => {
+        if (update?.summary && Array.isArray(update.changes)) {
+          this.applySupportSummary(update.summary)
+          window.dispatchEvent(new CustomEvent('support-messages-updated', { detail: { changes: update.changes } }))
+        } else {
+          window.dispatchEvent(new CustomEvent('support-messages-updated', { detail: { ids } }))
+          this.scheduleSupportSummary()
+        }
       })
       s.on('connect', () => {
         this.supportLiveConnected = true
+        window.dispatchEvent(new CustomEvent('support-messages-updated'))
         this.scheduleSupportSummary()
       })
       s.on('disconnect', () => {
@@ -866,19 +878,23 @@ export default {
       })
       s.connect()
     },
+    reconnectSupportForAccount () {
+      if (!this.socket) return
+      this.teardownSupportAlerts()
+      this.conectarSupportSocket()
+      this.fetchSupportSummary(true)
+    },
     teardownSupportAlerts () {
+      this.supportSummaryRevision++
       if (this.supportSummaryTimer) {
         clearTimeout(this.supportSummaryTimer)
         this.supportSummaryTimer = null
-      }
-      if (this.supportFallbackInterval) {
-        clearInterval(this.supportFallbackInterval)
-        this.supportFallbackInterval = null
       }
       if (this.supportSocket) {
         this.supportSocket.off('support_messages')
         this.supportSocket.off('connect')
         this.supportSocket.off('disconnect')
+        this.supportSocket.auth = {}
         this.supportSocket.disconnect()
         this.supportSocket = null
       }
@@ -895,14 +911,7 @@ export default {
       this.socket.on('nueva_notificacion', (data) => {
         if (String(data?.agencia_id) !== String(this.$store.agencia_id)) return
 
-        // El evento trae la notificación completa: se inserta en el listado sin
-        // pedir /notificaciones otra vez. Si no viene (backend anterior al
-        // cambio), se cae al recargado de siempre.
-        if (data.notificacion) {
-          this.insertarNotificacion(data.notificacion, data.total_no_leidas)
-        } else {
-          this.getNotificaciones(1, true)
-        }
+        if (data.notificacion) this.insertarNotificacion(data.notificacion, data.total_no_leidas)
       })
       // Venta en cualquier caja: la pantalla de venta ajusta su caché y su lista
       // (SalePage escucha 'stock-actualizado' en window)

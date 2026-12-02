@@ -44,6 +44,17 @@ module.exports = function attachSupport(app, io, secret = process.env.SUPPORT_SO
       return res.sendStatus(422);
     }
 
+    const updates = req.body?.updates;
+    if (updates && typeof updates === 'object' && !Array.isArray(updates)) {
+      const entries = Object.entries(updates);
+      if (entries.some(([room, update]) => !/^(admins|branch:[1-9]\d*)$/.test(room) ||
+        !Array.isArray(update?.changes) || !update.summary)) return res.sendStatus(422);
+      for (const [room, update] of entries) {
+        support.to(room).emit('support_messages', update.changes.map(change => change.id), update);
+      }
+      return res.sendStatus(204);
+    }
+
     const branches = new Map();
     for (const { id, branch } of cases) {
       if (branch === null) continue;

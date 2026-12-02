@@ -195,11 +195,16 @@ class SupportCaseTest extends TestCase
             ->assertJsonPath('status', 'open')
             ->assertJsonPath('mode', 'manual')
             ->assertJsonPath('preview.text', 'Tengo otra consulta 📦');
-        Http::assertSentCount(2);
+        Http::assertSentCount(4);
         foreach ([null, 2] as $branch) {
             Http::assertSent(fn ($request) => $request->hasHeader('Authorization', 'Bearer support-test-secret')
                 && $request['cases'] === [['id' => $id, 'branch' => $branch]]);
         }
+        $this->authenticate(1);
+        $this->patchJson("/api/support/cases/$id/branch", ['agencia_id' => 1])->assertOk();
+        Http::assertSent(fn ($request) => data_get($request['updates'], 'branch:2.changes.0') === [
+            'id' => $id, 'case' => null, 'messages' => [],
+        ] && data_get($request['updates'], 'branch:1.changes.0.case.branch_id') === 1);
     }
 
     public function test_whatsapp_reply_uses_test_number_once_and_requires_the_assigned_branch_and_recent_text(): void
@@ -312,9 +317,12 @@ class SupportCaseTest extends TestCase
             ->assertJsonPath('status', 'resolved')
             ->assertJsonPath('preview.author', 'whatsapp_app')
             ->assertJsonPath('preview.text', 'Tenemos disponible');
-        Http::assertSentCount(3);
+        Http::assertSentCount(5);
         Http::assertSent(fn ($request) => $request->url() === 'http://socket.test/support/notify'
-            && $request['cases'] === [['id' => $case->id, 'branch' => 2]]);
+            && $request['cases'] === [['id' => $case->id, 'branch' => 2]]
+            && data_get($request['updates'], 'branch:2.changes.0.messages.0.text') === 'Tenemos disponible'
+            && data_get($request['updates'], 'branch:2.summary.attention_count') === 0
+            && !isset($request['updates']['branch:1']));
     }
 
     public function test_only_admin_can_delete_a_chat_and_new_whatsapp_messages_start_a_new_chat(): void

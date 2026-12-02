@@ -127,10 +127,11 @@ class WhatsAppTestWebhookController extends Controller
                     if ($stored === null) {
                         continue;
                     }
-                    [$case, $inboundId] = $stored;
+                    [$case, $inboundId, $messageId] = $stored;
                     $cases[$case->id] = [
                         'id' => $case->id,
                         'branch' => $case->agencia_id === null ? null : (int) $case->agencia_id,
+                        'message_ids' => [...($cases[$case->id]['message_ids'] ?? []), $messageId],
                     ];
                     if ($inboundId !== null) {
                         $botInputs[$case->id] = [$inboundId, $choice, $location];
@@ -243,7 +244,7 @@ class WhatsAppTestWebhookController extends Controller
             if (!DB::table('whatsapp_test_events')->insertOrIgnore($event)) {
                 $message = SupportMessage::where('whatsapp_event_key', $event['event_key'])->first();
                 $case = $message ? SupportCase::find($message->support_case_id) : null;
-                return $case && $message->author === 'customer' && $botEnabled ? [$case, $message->id] : null;
+                return $case && $message->author === 'customer' && $botEnabled ? [$case, $message->id, $message->id] : null;
             }
 
             $threadKey = hash('sha256', $event['phone_number_id'] . ':' . $contact);
@@ -336,7 +337,7 @@ class WhatsAppTestWebhookController extends Controller
 
             $inboundId = $deliverToBot && $case->mode === 'bot' ? $message->id : null;
 
-            return [$case, $inboundId];
+            return [$case, $inboundId, $message->id];
         }, 3);
     }
 }

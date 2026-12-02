@@ -189,11 +189,19 @@ async function main () {
     await page.locator('.conversation-item').filter({ hasText: 'Cliente web' }).click()
     await page.locator('.note-bubble').filter({ hasText: 'Nota persistente' }).waitFor()
     supportCase.messages.push({ id: 2, author: 'customer', text: 'Mensaje en vivo', at: new Date().toISOString() })
-    await page.evaluate(() => {
-      window.fixtureSocket.emit('support_messages', [1])
-      window.fixtureSocket.emit('support_messages', [1])
-    })
+    const requestsWhileLive = []
+    const recordLiveRequest = request => {
+      if (request.method() === 'GET' && /\/api\/support\/(cases|summary)/.test(request.url())) requestsWhileLive.push(request.url())
+    }
+    page.on('request', recordLiveRequest)
+    const { messages, ...chat } = supportCase
+    await page.evaluate(change => {
+      window.fixtureSocket.emit('support_messages', [change.id], { changes: [change, change] })
+    }, { id: chat.id, case: { ...chat, preview: messages.at(-1) }, messages: [messages.at(-1)] })
     await page.locator('.message-bubble').filter({ hasText: 'Mensaje en vivo' }).waitFor()
+    assert.equal(await page.locator('.message-bubble').filter({ hasText: 'Mensaje en vivo' }).count(), 1)
+    assert.deepEqual(requestsWhileLive, [])
+    page.off('request', recordLiveRequest)
     await page.evaluate(() => window.fixtureSocket.disconnect())
     supportCase.messages.push({ id: 3, author: 'customer', text: 'Mensaje al reconectar', at: new Date().toISOString() })
     await page.evaluate(() => window.fixtureSocket.connect())

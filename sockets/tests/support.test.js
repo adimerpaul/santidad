@@ -33,11 +33,11 @@ test('support uses the shared connection and delivers only to authorized rooms',
     socket.connect();
     return event.then(() => socket);
   }
-  function post(cases, key) {
+  function post(cases, key, updates) {
     return fetch(url + '/support/notify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-      body: JSON.stringify({ cases }),
+      body: JSON.stringify({ cases, updates }),
     });
   }
   try {
@@ -59,6 +59,18 @@ test('support uses the shared connection and delivers only to authorized rooms',
     assert.deepEqual(await adminNotice, [[10, 11, 12]]);
     assert.deepEqual(await oneNotice, [[11]]);
     assert.deepEqual(await twoNotice, [[12]]);
+
+    const currentBranch = once(branchOne, 'support_messages');
+    const previousBranch = once(branchTwo, 'support_messages');
+    const change = { id: 11, case: { id: 11 }, messages: [{ id: 42, text: 'Hola' }] };
+    const removed = { id: 11, case: null, messages: [] };
+    const updates = {
+      'branch:1': { changes: [change], summary: { attention_count: 1 } },
+      'branch:2': { changes: [removed], summary: { attention_count: 0 } },
+    };
+    assert.equal((await post(cases, secret, updates)).status, 204);
+    assert.deepEqual(await currentBranch, [[11], updates['branch:1']]);
+    assert.deepEqual(await previousBranch, [[11], updates['branch:2']]);
   } finally {
     for (const socket of sockets) socket.disconnect();
     await new Promise(resolve => io.close(resolve));

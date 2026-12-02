@@ -146,7 +146,8 @@ class WhatsAppSupportBot
                 }
                 $case->save();
             });
-            $this->realtime->notify([['id' => $caseId, 'branch' => $case->agencia_id]]);
+            $this->realtime->notify([['id' => $caseId, 'branch' => $case->agencia_id,
+                'message_ids' => array_column($reservation['messages'], 0)]]);
         } finally {
             $lock->release();
         }

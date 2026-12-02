@@ -6,6 +6,7 @@ use App\Models\Agencia;
 use App\Models\Order;
 use App\Models\SupportCase;
 use App\Models\SupportMessage;
+use App\Services\PresentsSupportInbox;
 use App\Services\SupportRealtime;
 use App\Services\WhatsAppTestReplies;
 use Illuminate\Http\Request;
@@ -15,63 +16,18 @@ use Illuminate\Validation\Rule;
 
 class SupportCaseController extends Controller
 {
+    use PresentsSupportInbox;
+
     public function realtimeTicket(Request $request, SupportRealtime $realtime)
     {
         return response()->json(['ticket' => $realtime->ticket($request->user())])
             ->header('Cache-Control', 'private, no-store');
     }
 
-    public function summary(Request $request)
+    public function summary(Request $request, SupportRealtime $realtime)
     {
-        $base = SupportCase::visibleTo($request->user());
-
-        $newCases = (clone $base)
-            ->where('status', 'pending')
-            ->where('mode', 'manual')
-            ->with('lastMessage')
-            ->orderByDesc('updated_at')
-            ->limit(25)
-            ->get(['id', 'customer_name', 'source', 'status', 'mode', 'updated_at']);
-
-        $newCount = (clone $base)
-            ->where('status', 'pending')
-            ->where('mode', 'manual')
-            ->count();
-
-        $openManual = (clone $base)
-            ->where('status', 'open')
-            ->where('mode', 'manual')
-            ->with('lastMessage')
-            ->orderByDesc('updated_at')
-            ->limit(50)
-            ->get(['id', 'customer_name', 'source', 'status', 'mode', 'updated_at']);
-
-        $awaitingCases = $openManual
-            ->filter(fn (SupportCase $c) => $c->lastMessage?->author === 'customer')
-            ->values();
-
-        $awaitingCount = $awaitingCases->count();
-        $urgentPool = $newCases->concat($awaitingCases)->sortByDesc(fn (SupportCase $c) => [
-            (int) ($c->lastMessage?->id ?? 0),
-            $c->updated_at?->timestamp ?? 0,
-        ])->values();
-
-        $tokens = $urgentPool->map(fn (SupportCase $c) => $c->id . ':' . ((int) ($c->lastMessage?->id ?? 0)))->all();
-        $latest = $urgentPool->first();
-
-        return response()->json([
-            'new_count' => $newCount,
-            'awaiting_count' => $awaitingCount,
-            'attention_count' => $newCount + $awaitingCount,
-            'tokens' => $tokens,
-            'latest_urgent' => $latest ? [
-                'id' => $latest->id,
-                'name' => $latest->customer_name,
-                'preview' => mb_substr(trim((string) preg_replace('/\*([^*\n]+)\*/u', '$1', (string) ($latest->lastMessage?->text ?? 'Nueva solicitud'))), 0, 110),
-                'token' => $latest->id . ':' . ((int) ($latest->lastMessage?->id ?? 0)),
-                'is_new' => $latest->status === 'pending',
-            ] : null,
-        ])->header('Cache-Control', 'private, no-store');
+        return response()->json($realtime->summary(SupportCase::visibleTo($request->user())))
+            ->header('Cache-Control', 'private, no-store');
     }
 
     public function index(Request $request)
@@ -116,7 +72,7 @@ class SupportCaseController extends Controller
         ]);
     }
 
-    public function store(Request $request)
+    public function store(Request $request, SupportRealtime $realtime)
     {
         $data = $request->validate([
             'order_number' => 'nullable|string|max:120',
@@ -151,6 +107,10 @@ class SupportCaseController extends Controller
             return $case;
         });
 
+        if ($case->wasRecentlyCreated) {
+            $realtime->notify([['id' => $case->id, 'branch' => $case->agencia_id]]);
+        }
+
         return $this->show($request, $case->id);
     }
 
@@ -171,11 +131,11 @@ class SupportCaseController extends Controller
         ];
     }
 
-    public function addMessage(Request $request, int $id)
+    public function addMessage(Request $request, int $id, SupportRealtime $realtime)
     {
         $data = $request->validate(['author' => 'required|in:note,agent', 'text' => 'required|string|max:2000']);
         $isAdmin = $this->isAdmin($request);
-        $message = DB::transaction(function () use ($request, $id, $data, $isAdmin) {
+        [$message, $branch] = DB::transaction(function () use ($request, $id, $data, $isAdmin) {
             $case = $this->lockedCase($request, $id);
             abort_if($case->status === 'resolved', 422, 'Reabre el caso antes de agregar un mensaje.');
             abort_if($data['author'] === 'agent' && ($case->mode !== 'manual' || (!$case->agencia_id && !$isAdmin)), 422,
@@ -193,8 +153,10 @@ class SupportCaseController extends Controller
             }
             $case->touch();
 
-            return $case->messages()->create($data + ['user_id' => $request->user()->id]);
+            return [$case->messages()->create($data + ['user_id' => $request->user()->id]), $case->agencia_id];
         });
+
+        $realtime->notify([['id' => $id, 'branch' => $branch, 'message_ids' => [$message->id]]]);
 
         return response()->json($this->message($message, true), 201);
     }
@@ -263,7 +225,7 @@ class SupportCaseController extends Controller
                 'state' => $state,
             ] + $diagnostic);
         }
-        $realtime->notify([['id' => $id, 'branch' => $branch]]);
+        $realtime->notify([['id' => $id, 'branch' => $branch, 'message_ids' => [$reply->id]]]);
 
         $result = $this->message($reply, true);
         if ($state === 'failed') {
@@ -280,11 +242,11 @@ class SupportCaseController extends Controller
         return response()->json($result, 201);
     }
 
-    public function update(Request $request, int $id)
+    public function update(Request $request, int $id, SupportRealtime $realtime)
     {
         $data = $request->validate(['action' => 'required|in:manual,bot,resolve,reopen']);
         $isAdmin = $this->isAdmin($request);
-        DB::transaction(function () use ($request, $id, $data, $isAdmin) {
+        $change = DB::transaction(function () use ($request, $id, $data, $isAdmin) {
             $case = $this->lockedCase($request, $id);
             $action = $data['action'];
             if ($action === 'bot') {
@@ -326,31 +288,42 @@ class SupportCaseController extends Controller
                     'resolve' => 'Atención resuelta.',
                     'reopen' => 'Atención reabierta en modo manual.',
                 ];
-                $case->messages()->create(['user_id' => $request->user()->id, 'author' => 'system', 'text' => $labels[$action]]);
+                $message = $case->messages()->create(['user_id' => $request->user()->id, 'author' => 'system', 'text' => $labels[$action]]);
+                return ['id' => $id, 'branch' => $case->agencia_id, 'message_ids' => [$message->id]];
             }
         });
+
+        if ($change) {
+            $realtime->notify([$change]);
+        }
 
         return $this->show($request, $id);
     }
 
-    public function assign(Request $request, int $id)
+    public function assign(Request $request, int $id, SupportRealtime $realtime)
     {
         abort_unless($this->isAdmin($request), 403);
         $data = $request->validate([
             'agencia_id' => ['required', 'integer', Rule::exists('agencias', 'id')->where('status', 'ACTIVO')],
         ]);
-        DB::transaction(function () use ($request, $id, $data) {
+        $change = DB::transaction(function () use ($request, $id, $data) {
             $case = $this->lockedCase($request, $id);
             if ((int) $case->agencia_id === (int) $data['agencia_id']) {
                 return;
             }
+            $previous = $case->agencia_id;
             $case->update(['agencia_id' => $data['agencia_id'], 'mode' => 'manual']);
-            $case->messages()->create([
+            $message = $case->messages()->create([
                 'user_id' => $request->user()->id,
                 'author' => 'system',
                 'text' => 'Sucursal de atención actualizada.',
             ]);
+            return ['id' => $id, 'branch' => $case->agencia_id, 'previous_branch' => $previous, 'message_ids' => [$message->id]];
         });
+
+        if ($change) {
+            $realtime->notify([$change]);
+        }
 
         return $this->show($request, $id);
     }
@@ -379,86 +352,6 @@ class SupportCaseController extends Controller
     private function isAdmin(Request $request): bool
     {
         return (int) $request->user()->id === 1;
-    }
-
-    private function present(SupportCase $case): array
-    {
-        $order = $case->order;
-        $agencia = $case->agencia;
-        return [
-            'id' => $case->id,
-            'name' => $case->customer_name,
-            'initials' => $this->initials($case->customer_name),
-            'branch_id' => $case->agencia_id,
-            'branch' => $agencia?->nombre ?? 'Sin asignar',
-            'branch_label' => $agencia ? \App\Services\WhatsAppBranchDirectory::friendlyTitle($agencia, 32) : 'Sin asignar',
-            'branch_address' => $agencia?->direccion,
-            'source' => $case->source,
-            'status' => $case->status,
-            'mode' => $case->mode,
-            'bot_enabled' => $this->botEnabled($case),
-            'bot_indicator' => $case->whatsapp_indicator,
-            'bot_handoff_reason' => $case->whatsapp_handoff_reason,
-            'at' => $case->updated_at->toISOString(),
-            'preview' => $case->lastMessage ? $this->message($case->lastMessage) : null,
-            'order' => $order ? [
-                'number' => $order->order_number,
-                'total' => $order->total,
-                'items' => $order->relationLoaded('items')
-                    ? $order->items->map(fn ($item) => ['id' => $item->id, 'text' => "{$item->quantity} × {$item->name} · Bs {$item->subtotal}"])
-                    : [],
-            ] : null,
-        ];
-    }
-
-    private function botEnabled(SupportCase $case): bool
-    {
-        return $case->source === 'whatsapp' && app(\App\Services\WhatsAppSupportBot::class)->enabled();
-    }
-
-    private function initials(string $name): string
-    {
-        return collect(preg_split('/\s+/u', $name, -1, PREG_SPLIT_NO_EMPTY))
-            ->take(2)->map(fn ($word) => mb_strtoupper(mb_substr($word, 0, 1)))->implode('');
-    }
-
-    private function message(SupportMessage $message, bool $loadOperator = false): array
-    {
-        $operator = null;
-        if ($message->author === 'agent') {
-            if ($loadOperator) {
-                $message->loadMissing('operator:id,name');
-            }
-            $operator = $message->relationLoaded('operator') ? $message->operator : null;
-        }
-
-        $payload = is_array($message->payload ?? null) ? $message->payload : [];
-        $media = null;
-        if (!empty($payload['media']['id']) && is_string($payload['media']['id'])) {
-            $media = [
-                'kind' => (string) ($payload['media']['kind'] ?? 'document'),
-                'mime' => $payload['media']['mime'] ?? null,
-                'filename' => $payload['media']['filename'] ?? null,
-                'voice' => !empty($payload['media']['voice']),
-                'url' => $this->signedMediaUrl(
-                    (int) $message->support_case_id,
-                    (int) $message->id,
-                    (string) $payload['media']['id']
-                ),
-            ];
-        }
-
-        return [
-            'id' => $message->id,
-            'author' => $message->author,
-            'author_initials' => $operator?->name ? $this->initials($operator->name) : null,
-            'text' => $message->text,
-            'at' => $message->created_at->toISOString(),
-            'whatsapp_state' => $message->whatsapp_state,
-            'image' => $payload['image'] ?? null,
-            'interactive' => $payload['interactive'] ?? null,
-            'media' => $media,
-        ];
     }
 
     public function streamMedia(Request $request, int $caseId, int $messageId, WhatsAppTestReplies $whatsapp)
@@ -509,19 +402,4 @@ class SupportCaseController extends Controller
         ]);
     }
 
-    private function signedMediaUrl(int $caseId, int $messageId, string $mediaId): string
-    {
-        $expires = now()->addHours(2)->timestamp;
-        $sig = $this->mediaSignature($caseId, $messageId, $mediaId, $expires);
-
-        return url("/api/support/cases/{$caseId}/messages/{$messageId}/media")
-            . '?expires=' . $expires . '&sig=' . $sig;
-    }
-
-    private function mediaSignature(int $caseId, int $messageId, string $mediaId, int $expires): string
-    {
-        $secret = (string) (config('app.key') ?: 'santidad-support-media');
-
-        return hash_hmac('sha256', "support-media:{$caseId}:{$messageId}:{$mediaId}:{$expires}", $secret);
-    }
 }

@@ -21,16 +21,21 @@ const app = createApp({
   })
 })
 app.config.globalProperties.$axios = axios.create({ baseURL: '/api/' })
-const listeners = new Map()
+const supportLiveConnected = shallowRef(true)
 const fixtureSocket = {
-  on (name, listener) { listeners.set(name, listener) },
-  off (name) { listeners.delete(name) },
-  emit (name, data) { listeners.get(name)?.(data) },
-  connect () { this.auth(() => this.emit('connect')) },
-  disconnect () { this.emit('disconnect') }
+  emit (name, ids, update) {
+    if (name === 'support_messages' && supportLiveConnected.value) {
+      window.dispatchEvent(new CustomEvent('support-messages-updated', { detail: update || { ids } }))
+    }
+  },
+  connect () {
+    supportLiveConnected.value = true
+    window.dispatchEvent(new CustomEvent('support-messages-updated'))
+  },
+  disconnect () { supportLiveConnected.value = false }
 }
 window.fixtureSocket = fixtureSocket
-app.provide('mainSocketManager', shallowRef({ socket: () => fixtureSocket }))
+app.provide('supportLiveConnected', supportLiveConnected)
 app.use(createPinia())
 app.use(Quasar, { plugins: { Dialog } })
 const store = useCounterStore()
