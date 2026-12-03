@@ -65,7 +65,9 @@ class WhatsAppPromotions
 
                 $branchesLabel = $promotion->todas_agencias
                     ? 'Todas las sucursales'
-                    : (($promotion->relationLoaded('agencias') ? $promotion->agencias->pluck('nombre')->implode(', ') : '') ?: 'Sucursales seleccionadas');
+                    : (($promotion->relationLoaded('agencias')
+                        ? $promotion->agencias->map(fn (Agencia $a) => WhatsAppBranchDirectory::proseName($a))->implode(', ')
+                        : '') ?: 'Sucursales seleccionadas');
 
                 $items[] = [
                     'id' => (int) $promotion->id,
@@ -109,7 +111,7 @@ class WhatsAppPromotions
                     'categoria' => null,
                     'productos' => [$product->nombre],
                     'cantidad_productos' => 1,
-                    'sucursales' => $branch ? $branch->nombre : 'Según disponibilidad en sucursal',
+                    'sucursales' => $branch ? WhatsAppBranchDirectory::proseName($branch) : 'Según disponibilidad en sucursal',
                     'permanente' => true,
                     'vigencia' => 'Vigente',
                     'canales' => ['sucursales'],
@@ -143,16 +145,17 @@ class WhatsAppPromotions
     public function formatReply(?Agencia $branch = null, ?string $search = null): array
     {
         $promotions = $this->active($branch, $search);
+        $branchLabel = $branch ? WhatsAppBranchDirectory::proseName($branch) : null;
         if (!$promotions) {
-            $text = $branch
-                ? "Por el momento no tenemos promociones generales registradas para *{$branch->nombre}* por este canal. Si buscas algún producto autorizado en particular, dime cuál es para confirmarte su disponibilidad y precio vigente."
+            $text = $branchLabel
+                ? "Por el momento no tenemos promociones generales registradas para *{$branchLabel}* por este canal. Si buscas algún producto autorizado en particular, dime cuál es para confirmarte su disponibilidad y precio vigente."
                 : 'Por el momento no tenemos promociones generales registradas por este canal. Si te interesa algún producto autorizado en particular, dime cuál es y en qué sucursal buscas para revisarte su disponibilidad y precio actual.';
 
             return ['text' => $text, 'promotions' => []];
         }
 
-        $header = $branch
-            ? "Estas son las promociones vigentes para *{$branch->nombre}*:"
+        $header = $branchLabel
+            ? "Estas son las promociones vigentes para *{$branchLabel}*:"
             : 'Estas son nuestras promociones vigentes:';
 
         $lines = [$header];

@@ -33,5 +33,16 @@ class BranchWhatsappTest extends TestCase
         $this->assertStringNotContainsString('Turno 1', $html);
         $this->assertStringNotContainsString('Turno 2', $html);
         $this->assertStringNotContainsString('https://walink.co/224178', $html);
+
+        Cache::put('tienda_web_agencias', [
+            ['id' => 1, 'nombre' => 'FCIA SANTIDAD-DIVINA S.R.L. 1', 'direccion' => 'Velazco Galvarro Nº 2268'],
+            ['id' => 2, 'nombre' => 'FCIA SANTIDAD-DIVINA S.R.L. 2', 'direccion' => 'San Felipe Nº 500'],
+        ], 60);
+        $realBranches = app(TiendaWebService::class)->sucursales();
+        $this->assertSame('SANTIDAD-DIVINA S.R.L. 1', $realBranches[0]->nombre);
+        $this->assertSame('SANTIDAD-DIVINA S.R.L. 2', $realBranches[1]->nombre);
+        $realHtml = view('tienda.partials.sucursales', ['sucursales' => $realBranches])->render();
+        $this->assertStringContainsString('>SANTIDAD-DIVINA S.R.L. 1<', $realHtml);
+        $this->assertStringContainsString('>SANTIDAD-DIVINA S.R.L. 2<', $realHtml);
     }
 }

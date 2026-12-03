@@ -2361,8 +2361,8 @@ class SupportCaseTest extends TestCase
             ->all();
 
         $this->assertSame([
-            'SANTIDAD DIVINA 1',
-            'SANTIDAD DIVINA 2',
+            'SANTIDAD-DIVINA S.R.L. 1',
+            'SANTIDAD-DIVINA S.R.L. 2',
             'FARMACIA POTOSI',
             'SANTIDAD DIVINA I',
             'SANTIDAD DIVINA II',
@@ -2496,7 +2496,7 @@ class SupportCaseTest extends TestCase
 
         $prodFacts = $execution['tool_results']['consulta_productos'] ?? [];
         $this->assertSame('ESPASMO DIOXADOL PLUS X COMPRIMIDO', $prodFacts['producto'] ?? null);
-        $this->assertSame('SANTIDAD DIVINA 1', $prodFacts['sucursal'] ?? null);
+        $this->assertSame('SANTIDAD-DIVINA S.R.L. 1', $prodFacts['sucursal'] ?? null);
         $this->assertSame('3,50', $prodFacts['precio_bs'] ?? null);
     }
 
@@ -2954,7 +2954,7 @@ class SupportCaseTest extends TestCase
         $this->assertSame('manual', $case->mode);
         $this->assertSame('pending', $case->status);
         $this->assertSame(1, (int) $case->agencia_id);
-        $this->assertStringContainsString('*SANTIDAD DIVINA 1*', $receiptReply);
+        $this->assertStringContainsString('*SANTIDAD-DIVINA S.R.L. 1*', $receiptReply);
         $this->assertStringNotContainsString('FCIA SANTIDAD-DIVINA S.R.L. 1', $receiptReply);
         $this->assertStringContainsString('Velazco Galvarro Nº 2268 entre Santa Barbara y Arce', $receiptReply);
         $this->assertStringContainsString('https://www.google.com/maps/search/', $receiptReply);
@@ -2965,14 +2965,14 @@ class SupportCaseTest extends TestCase
             ->assertOk()
             ->assertJsonPath('new_count', 1);
 
-        // 1. Cliente pregunta "Disculpe la dirección" mientras nadie humano respondió aún -> responde la dirección de SANTIDAD DIVINA 1 y sigue Nuevo/manual
+        // 1. Cliente pregunta "Disculpe la dirección" mientras nadie humano respondió aún -> responde la dirección de SANTIDAD-DIVINA S.R.L. 1 y sigue Nuevo/manual
         $this->travel(30)->seconds();
         $this->postWhatsAppText('wamid.p127.2', 'Disculpe la dirección', sender: $sender)->assertOk();
 
         $case->refresh();
         $this->assertSame('manual', $case->mode);
         $this->assertSame('pending', $case->status);
-        $this->assertStringContainsString('SANTIDAD DIVINA 1', $this->lastBotText());
+        $this->assertStringContainsString('SANTIDAD-DIVINA S.R.L. 1', $this->lastBotText());
         $this->assertStringContainsString('Velazco Galvarro Nº 2268 entre Santa Barbara y Arce', $this->lastBotText());
         $this->getJson('/api/support/summary')->assertJsonPath('new_count', 1);
 
@@ -2980,13 +2980,13 @@ class SupportCaseTest extends TestCase
         $this->travel(30)->seconds();
         $this->postWhatsAppText('wamid.p127.3', '¿En qué sucursal hay Ensure Advance Chocolate?', sender: $sender)->assertOk();
         $this->assertStringContainsString('ENSURE ADVANCE CHOCOLATE LATA X 400 G', $this->lastBotText());
-        $this->assertStringContainsString('SANTIDAD DIVINA 1', $this->lastBotText());
-        $this->assertStringContainsString('SANTIDAD DIVINA 2', $this->lastBotText());
+        $this->assertStringContainsString('SANTIDAD-DIVINA S.R.L. 1', $this->lastBotText());
+        $this->assertStringContainsString('SANTIDAD-DIVINA S.R.L. 2', $this->lastBotText());
 
         $this->travel(20)->seconds();
         $this->postWhatsAppText('wamid.p127.4', '¿Cuánto cuesta Ensure Advance Chocolate?', sender: $sender)->assertOk();
         $this->travel(10)->seconds();
-        $this->postWhatsAppText('wamid.p127.5', 'SANTIDAD DIVINA 2', choice: 'support:branch:2', sender: $sender)->assertOk();
+        $this->postWhatsAppText('wamid.p127.5', 'SANTIDAD-DIVINA S.R.L. 2', choice: 'support:branch:2', sender: $sender)->assertOk();
         $this->assertStringContainsString('175,00', $this->lastBotText());
 
         $case->refresh();

@@ -38,7 +38,7 @@ class WhatsAppBranchDirectory
     {
         $title = mb_strtoupper(self::friendlyTitleFromStrings($rawName, null, 40), 'UTF-8');
 
-        if (preg_match('/^SANTIDAD\s+DIVINA\s+(\d+)$/u', $title, $m)) {
+        if (preg_match('/^SANTIDAD[\s-]+DIVINA(?:\s+S\.R\.L\.)?\s+(\d+)$/u', $title, $m)) {
             return sprintf('10-%04d-%06d', (int) $m[1], $id);
         }
         if (str_starts_with($title, 'FARMACIA POTOSI')) {
@@ -61,7 +61,7 @@ class WhatsAppBranchDirectory
     {
         $clean = trim(preg_replace('/\s+/u', ' ', (string) $branch->nombre));
         if (preg_match('/^(?:FCIA\.?|FARMACIA)?[\s-]*SANTIDAD[\s-]*DIVINA[\s-]*(?:S\.?R\.?L\.?)?\s*(\d+)\b/iu', $clean, $m)) {
-            return 'SANTIDAD DIVINA ' . $m[1];
+            return 'SANTIDAD-DIVINA S.R.L. ' . $m[1];
         }
 
         return $clean;
@@ -78,7 +78,7 @@ class WhatsAppBranchDirectory
         $base = $withoutParens !== '' ? $withoutParens : $clean;
 
         if (preg_match('/^(?:FCIA\.?|FARMACIA)?[\s-]*SANTIDAD[\s-]*DIVINA[\s-]*(?:S\.?R\.?L\.?)?\s*(\d+)\b/iu', $base, $m)) {
-            return self::truncateWords('SANTIDAD DIVINA ' . $m[1], $maxLength);
+            return self::truncateWords('SANTIDAD-DIVINA S.R.L. ' . $m[1], $maxLength);
         }
 
         if (preg_match('/^(?:FCIA\.?|FARMACIA)?[\s-]*SANTIDAD[\s-]*DIVINA\s+(I|II|III|IV|V|VI|VII|VIII|IX|X)\b/iu', $base, $m)) {

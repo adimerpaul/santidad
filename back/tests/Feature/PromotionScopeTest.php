@@ -298,4 +298,37 @@ class PromotionScopeTest extends TestCase
             $this->travelBack();
         }
     }
+
+    public function test_mostrar_en_ofertas_products_have_priority_and_render_oferta_especial_badge(): void
+    {
+        // Producto 4 tiene oferta manual 25% (en_oferta = 1, mostrar_en_ofertas = false)
+        DB::table('products')->where('id', 4)->update(['en_oferta' => true, 'porcentaje' => 25]);
+
+        // Promoción con mostrar_en_ofertas = true aplica a Producto 1 (15%, porcentaje individual 0)
+        $this->createPromotion([
+            'nombre' => 'PROMO DESTACADA',
+            'porcentaje' => 15,
+            'alcance' => 'PRODUCTOS',
+            'product_ids' => [1],
+            'mostrar_en_ofertas' => true,
+        ]);
+
+        // En el listado de ofertas web, Producto 1 (mostrar_en_ofertas = true) sale ANTES que Producto 4 (solo en_oferta manual)
+        $rows = $this->getJson('/api/productos?ofertas=1&orden=descuento')->assertOk()->json('data');
+        $this->assertSame([1, 4], array_column($rows, 'id'));
+
+        $store = app(\App\Services\TiendaWebService::class);
+        $specialCard = $store->presentar(Product::findOrFail(1), collect());
+        $manualCard = $store->presentar(Product::findOrFail(4), collect());
+
+        $this->assertTrue($specialCard->ofertaEspecial);
+        $this->assertFalse($manualCard->ofertaEspecial);
+
+        $specialHtml = view('tienda.partials.card', ['p' => $specialCard])->render();
+        $manualHtml = view('tienda.partials.card', ['p' => $manualCard])->render();
+
+        $this->assertStringContainsString('Oferta especial', $specialHtml);
+        $this->assertStringContainsString('pcard-special', $specialHtml);
+        $this->assertStringNotContainsString('Oferta especial', $manualHtml);
+    }
 }

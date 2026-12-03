@@ -436,7 +436,8 @@ class WhatsAppConversation
                     $schedule = $this->directory->scheduled($candidate, $date) === null
                         ? 'Su horario habitual registrado indica atención de 24 horas.'
                         : 'Su horario programado para el ' . $date->format('d/m/Y') . ' cubre las 24 horas.';
-                    return "*$candidate->nombre*\n$schedule" . ($candidate->direccion ? "\nDirección: $candidate->direccion" : '');
+                    $label = WhatsAppBranchDirectory::proseName($candidate);
+                    return "*$label*\n$schedule" . ($candidate->direccion ? "\nDirección: $candidate->direccion" : '');
                 })->implode("\n\n");
             return $this->result($text, $memory, $indicator) + ['introduce' => false];
         }
@@ -482,18 +483,19 @@ class WhatsAppConversation
                     $this->directory->isWithinHours($this->directory->scheduled($candidate, $date) ?? [], $time))->values();
                 if ($openBranches->count() === 1) {
                     $selected = $openBranches->first();
+                    $selectedLabel = WhatsAppBranchDirectory::proseName($selected);
                     if (!empty($memory['time'])) {
                         $time12 = trim(preg_replace('/^\S+\s+/', '', $this->directory->formatMoment($date, $time)));
                         $dirNote = trim((string) $selected->direccion) !== '' ? ' (📍 ' . trim((string) $selected->direccion) . ')' : '';
-                        $plan['reply'][0] = "¡Sí! 😊 A las *{$time12}* atiende nuestra sucursal *{$selected->nombre}*{$dirNote}.";
+                        $plan['reply'][0] = "¡Sí! 😊 A las *{$time12}* atiende nuestra sucursal *{$selectedLabel}*{$dirNote}.";
                         $plan['reply'][3] = [];
                     }
                     $plan['compact_fallback'] = true;
                     $plan['ai_context'] = array_replace($memory, ['branch_id' => $selected->id, 'branch_confirmed' => true]);
                     $plan['ai_facts'] = [
                         'atencion' => in_array(['00:00', '24:00'], $this->directory->scheduled($selected, $date) ?? [], true)
-                            ? "{$selected->nombre} tiene atención programada las 24 horas el " . $date->format('d/m/Y') . '.'
-                            : "El horario registrado de {$selected->nombre} indica atención a las $time.",
+                            ? "{$selectedLabel} tiene atención programada las 24 horas el " . $date->format('d/m/Y') . '.'
+                            : "El horario registrado de {$selectedLabel} indica atención a las $time.",
                         'direccion' => $selected->direccion ? "Estamos en {$selected->direccion}." : 'La dirección está por confirmar.',
                     ];
                 } elseif ($openBranches->isEmpty()) {
@@ -1159,9 +1161,10 @@ class WhatsAppConversation
                 return (bool) preg_match('/\b24\s*(?:horas?|hrs?|h)\b/i', (string) $candidate->horario);
             });
             if ($branch24h) {
+                $label24h = WhatsAppBranchDirectory::proseName($branch24h);
                 return [
                     (int) $branch24h->id,
-                    "Tu consulta está siendo derivada a un *Profesional Farmacéutico* de nuestra sucursal de atención las 24 horas (*{$branch24h->nombre}*) para que puedas ser atendido en breve.",
+                    "Tu consulta está siendo derivada a un *Profesional Farmacéutico* de nuestra sucursal de atención las 24 horas (*{$label24h}*) para que puedas ser atendido en breve.",
                 ];
             }
         }

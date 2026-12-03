@@ -78,8 +78,15 @@
           <span class="tag tag-accent-2" style="white-space:nowrap">Ahorras {{ $T::bs($p->antes - $p->precio) }}</span>
         @endif
       </div>
-      @if($p->promocionEtiqueta)
-        <span class="product-promo product-promo-detail"><i class="ph-duotone ph-tag" aria-hidden="true"></i><span>{{ $p->promocionEtiqueta }}</span></span>
+      @if(!empty($p->ofertaEspecial) || $p->promocionEtiqueta)
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px">
+          @if(!empty($p->ofertaEspecial))
+            <span class="pcard-special pcard-special-inline"><i class="ph-duotone ph-sparkle" aria-hidden="true"></i>Oferta especial</span>
+          @endif
+          @if($p->promocionEtiqueta)
+            <span class="product-promo product-promo-detail" style="margin-top:0"><i class="ph-duotone ph-tag" aria-hidden="true"></i><span>{{ $p->promocionEtiqueta }}</span></span>
+          @endif
+        </div>
       @elseif($p->promocion)
         <p class="muted" style="margin:8px 0 0;font-size:13px">{{ $p->promocion }}</p>
       @endif

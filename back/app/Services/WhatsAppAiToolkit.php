@@ -786,7 +786,7 @@ class WhatsAppAiToolkit
             });
             $text = $targets->isEmpty()
                 ? 'Por ahora no tengo una sucursal registrada con atención de 24 horas para esa fecha.'
-                : $targets->map(fn (Agencia $b) => "*$b->nombre*\n" . ($b->direccion ? "Dirección: $b->direccion" : ''))->implode("\n\n");
+                : $targets->map(fn (Agencia $b) => '*' . WhatsAppBranchDirectory::proseName($b) . "*\n" . ($b->direccion ? "Dirección: $b->direccion" : ''))->implode("\n\n");
         } elseif (!$branch) {
             $hoursOnly = ($asksHours || $asksOpen) && !$asksAddress;
             $addressOnly = $asksAddress && !$asksHours && !$asksOpen;

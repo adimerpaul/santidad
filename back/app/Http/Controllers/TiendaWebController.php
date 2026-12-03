@@ -25,8 +25,15 @@ class TiendaWebController extends Controller
     {
         $sucursales = $this->tienda->sucursales();
 
-        $descuentos = $this->listar(['ofertas' => 1, 'orden' => 'descuento', 'per_page' => 24], $sucursales)
+        $descuentos = $this->listar(['ofertas' => 1, 'orden' => 'descuento', 'per_page' => 60], $sucursales)
             ->filter(fn ($p) => $p->descuento)
+            ->sort(fn ($a, $b) =>
+                ((int) $b->ofertaEspecial <=> (int) $a->ofertaEspecial)
+                ?: ((int) !$b->agotado <=> (int) !$a->agotado)
+                ?: ((float) $b->pct <=> (float) $a->pct)
+                ?: ((int) $b->id <=> (int) $a->id)
+            )
+            ->take(24)
             ->values();
 
         return view('tienda.home', [
@@ -64,7 +71,16 @@ class TiendaWebController extends Controller
 
         $productos = $paginador->getCollection()->map(fn ($p) => $this->tienda->presentar($p, $sucursales));
         if ($f['descuento']) {
-            $productos = $productos->filter(fn ($p) => $p->descuento)->values();
+            $productos = $productos->filter(fn ($p) => $p->descuento);
+            if ($f['orden'] === '' || $f['orden'] === 'descuento') {
+                $productos = $productos->sort(fn ($a, $b) =>
+                    ((int) $b->ofertaEspecial <=> (int) $a->ofertaEspecial)
+                    ?: ((int) !$b->agotado <=> (int) !$a->agotado)
+                    ?: ((float) $b->pct <=> (float) $a->pct)
+                    ?: ((int) $b->id <=> (int) $a->id)
+                );
+            }
+            $productos = $productos->values();
         }
 
         $categoria = $categorias->firstWhere('id', $f['categoria']);

@@ -36,6 +36,9 @@ class TiendaController extends Controller
         $scopeOfertas = $ofertas
             ? $this->promotionPricing->activeScopeIds('web', $agenciaId ?: null)
             : ['product_ids' => [], 'category_ids' => []];
+        $offerPriorityOrder = ($ofertas && !in_array($orden, ['menor', 'mayor'], true))
+            ? $this->buildOfferPriorityOrder($scopeOfertas)
+            : null;
 
         $productos = Product::query()
             // 🔧 tolerante: ACTIVO como texto y 1/true por si quedara histórico
@@ -87,6 +90,7 @@ class TiendaController extends Controller
                 });
             })
             ->when($colDisponible, fn ($q) => $q->where($colDisponible, '>', 0))
+            ->when($offerPriorityOrder, fn ($q) => $q->orderByRaw($offerPriorityOrder))
             ->when($orden === 'menor', fn ($q) => $q->orderBy('precio'))
             ->when($orden === 'mayor', fn ($q) => $q->orderByDesc('precio'))
             ->when($orden === 'descuento', fn ($q) => $q->orderByDesc('porcentaje'))
@@ -141,5 +145,36 @@ class TiendaController extends Controller
         $producto->setAttribute('promocion', $pricing['promocion_nombre']);
 
         return response()->json($producto);
+    }
+
+    private function buildOfferPriorityOrder(array $scopeOfertas): ?string
+    {
+        $allCategories = !empty($scopeOfertas['all_categories']);
+        $productIds = array_values(array_unique(array_map('intval', $scopeOfertas['product_ids'] ?? [])));
+        $categoryIds = array_values(array_unique(array_map('intval', $scopeOfertas['category_ids'] ?? [])));
+        $excludedSubIds = array_values(array_unique(array_map('intval', $scopeOfertas['excluded_subcategory_ids'] ?? [])));
+
+        if (!$allCategories && !$productIds && !$categoryIds) {
+            return null;
+        }
+
+        if ($allCategories) {
+            $cond = '1 = 1';
+        } else {
+            $parts = [];
+            if ($productIds) {
+                $parts[] = 'id IN (' . implode(',', $productIds) . ')';
+            }
+            if ($categoryIds) {
+                $parts[] = 'category_id IN (' . implode(',', $categoryIds) . ')';
+            }
+            $cond = '(' . implode(' OR ', $parts) . ')';
+        }
+
+        if ($excludedSubIds) {
+            $cond .= ' AND (subcategory_id IS NULL OR subcategory_id NOT IN (' . implode(',', $excludedSubIds) . '))';
+        }
+
+        return "CASE WHEN {$cond} THEN 1 ELSE 0 END DESC";
     }
 }

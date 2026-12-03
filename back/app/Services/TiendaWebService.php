@@ -45,10 +45,11 @@ class TiendaWebService
     public static function presentPublicAgencia(Agencia $agencia): Agencia
     {
         $central = self::centralWhatsApp();
+        $proseName = WhatsAppBranchDirectory::proseName($agencia);
         $agencia->whatsapp = $central;
         $agencia->whatsapp_turno_2 = null;
         $agencia->setAttribute('whatsapp_central', $central);
-        $agencia->setAttribute('whatsapp_consulta_url', self::branchConsultationUrl((string) $agencia->nombre));
+        $agencia->setAttribute('whatsapp_consulta_url', self::branchConsultationUrl($proseName !== '' ? $proseName : (string) $agencia->nombre));
         $agencia->setAttribute('nombre_legible', WhatsAppBranchDirectory::friendlyTitleFromStrings((string) $agencia->nombre, $agencia->direccion, 34));
 
         return $agencia;
@@ -75,6 +76,8 @@ class TiendaWebService
             $rawNombre = trim((string) ($a['nombre'] ?? ''));
             $direccion = trim((string) ($a['direccion'] ?? '')) ?: 'Oruro';
             $nombreLegible = WhatsAppBranchDirectory::friendlyTitleFromStrings($rawNombre, $direccion, 34);
+            $agenciaTmp = new Agencia(['nombre' => $rawNombre, 'direccion' => $direccion]);
+            $proseNombre = WhatsAppBranchDirectory::proseName($agenciaTmp);
             $horas  = $this->parseHorario($a['horario'] ?? '');
             $abierto = $this->estaAbierta($horas);
             $lat = is_numeric($a['latitud'] ?? null) ? (float) $a['latitud'] : null;
@@ -84,13 +87,13 @@ class TiendaWebService
             return (object) [
                 'id'        => (int) $a['id'],
                 'nombre'    => $nombreLegible,
-                'nombreOriginal' => $rawNombre !== '' ? $rawNombre : $nombreLegible,
+                'nombreOriginal' => $proseNombre !== '' ? $proseNombre : $nombreLegible,
                 'corto'     => WhatsAppBranchDirectory::friendlyTitleFromStrings($rawNombre, $direccion, 24),
                 'direccion' => $direccion,
                 'telefono'  => $tel,
                 'telHref'   => $tel !== '' ? 'tel:+5912' . preg_replace('/\D/', '', $tel) : null,
                 'whatsapp'  => $central,
-                'whatsappHref' => self::branchConsultationUrl($rawNombre !== '' ? $rawNombre : $nombreLegible),
+                'whatsappHref' => self::branchConsultationUrl($proseNombre !== '' ? $proseNombre : $nombreLegible),
                 'whatsappTurno2Href' => null,
                 'horario'   => trim(($a['horario'] ?? '') . (!empty($a['atencion']) ? ' · ' . $a['atencion'] : '')),
                 'h24'       => $horas['h24'],
@@ -252,6 +255,7 @@ class TiendaWebService
             'antes'       => $antes,
             'pct'         => $pct,
             'descuento'   => $pct > 0,
+            'ofertaEspecial' => $pct > 0 && !empty($pricing['mostrar_en_ofertas']),
             'promocion'   => $pricing['promocion_nombre'] ?? null,
             'promocionEtiqueta' => $pricing['promocion_etiqueta'] ?? null,
             'stock'       => $stock,
