@@ -151,6 +151,31 @@ class PromotionPricingService
         ];
     }
 
+    public function activeDiscountRules(string $channel, ?int $agenciaId = null): array
+    {
+        $promotions = $this->activePromotions($channel, $agenciaId);
+        $rules = [];
+        foreach ($promotions as $promotion) {
+            $pct = $this->normalizePercentage($promotion->porcentaje);
+            if ($pct <= 0) {
+                continue;
+            }
+            $rules[] = [
+                'alcance' => $promotion->alcance,
+                'porcentaje' => $pct,
+                'category_id' => $promotion->category_id ? (int) $promotion->category_id : null,
+                'product_ids' => $promotion->alcance === 'PRODUCTOS'
+                    ? $promotion->products->pluck('id')->map(fn ($id) => (int) $id)->values()->all()
+                    : [],
+            ];
+        }
+
+        return [
+            'rules' => $rules,
+            'excluded_subcategory_ids' => $this->excludedSubcategoryIds(),
+        ];
+    }
+
     public function excludedSubcategoryIds(): array
     {
         if ($this->promotionExcludedSubcategoryIds !== null) {

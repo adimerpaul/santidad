@@ -36,9 +36,9 @@ class TiendaController extends Controller
         $scopeOfertas = $ofertas
             ? $this->promotionPricing->activeScopeIds('web', $agenciaId ?: null)
             : ['product_ids' => [], 'category_ids' => []];
-        $offerPriorityOrder = ($ofertas && !in_array($orden, ['menor', 'mayor'], true))
-            ? $this->buildOfferPriorityOrder($scopeOfertas)
-            : null;
+        $offerOrderClauses = ($ofertas && !in_array($orden, ['menor', 'mayor'], true))
+            ? $this->buildOfferOrderClauses($agenciaId ?: null)
+            : [];
 
         $productos = Product::query()
             // 🔧 tolerante: ACTIVO como texto y 1/true por si quedara histórico
@@ -90,12 +90,18 @@ class TiendaController extends Controller
                 });
             })
             ->when($colDisponible, fn ($q) => $q->where($colDisponible, '>', 0))
-            ->when($offerPriorityOrder, fn ($q) => $q->orderByRaw($offerPriorityOrder))
-            ->when($orden === 'menor', fn ($q) => $q->orderBy('precio'))
-            ->when($orden === 'mayor', fn ($q) => $q->orderByDesc('precio'))
-            ->when($orden === 'descuento', fn ($q) => $q->orderByDesc('porcentaje'))
-            ->orderBy('en_oferta', 'desc')
-            ->orderByDesc('id')
+            ->when(!empty($offerOrderClauses), function ($q) use ($offerOrderClauses) {
+                foreach ($offerOrderClauses as $clause) {
+                    $q->orderByRaw($clause);
+                }
+            })
+            ->when(empty($offerOrderClauses), function ($q) use ($orden) {
+                $q->when($orden === 'menor', fn ($qq) => $qq->orderBy('precio'))
+                  ->when($orden === 'mayor', fn ($qq) => $qq->orderByDesc('precio'))
+                  ->when($orden === 'descuento', fn ($qq) => $qq->orderByDesc('porcentaje'))
+                  ->orderBy('en_oferta', 'desc')
+                  ->orderByDesc('id');
+            })
             ->paginate($paginate);
 
         $productos->getCollection()->transform(function ($product) use ($agenciaId) {
@@ -106,9 +112,10 @@ class TiendaController extends Controller
                     $product->imagen = 'productDefault.jpg';
                 }
             }
-            $product->en_oferta = (bool) $product->en_oferta;
+            $esOfertaManual = (bool) $product->en_oferta;
+            $product->setAttribute('en_oferta_manual', $esOfertaManual);
             $pricing = $this->promotionPricing->resolve($product, 'web', $agenciaId ?: null);
-            $product->en_oferta = $product->en_oferta || $pricing['mostrar_en_ofertas'];
+            $product->en_oferta = $esOfertaManual || $pricing['mostrar_en_ofertas'];
             $product->setAttribute('precioVenta', $pricing['precio_venta']);
             $product->setAttribute('porcentajeEfectivo', $pricing['porcentaje']);
             $product->setAttribute('promocionId', $pricing['promocion_id']);
@@ -147,34 +154,84 @@ class TiendaController extends Controller
         return response()->json($producto);
     }
 
-    private function buildOfferPriorityOrder(array $scopeOfertas): ?string
+    private function buildOfferOrderClauses(?int $agenciaId): array
     {
-        $allCategories = !empty($scopeOfertas['all_categories']);
-        $productIds = array_values(array_unique(array_map('intval', $scopeOfertas['product_ids'] ?? [])));
-        $categoryIds = array_values(array_unique(array_map('intval', $scopeOfertas['category_ids'] ?? [])));
-        $excludedSubIds = array_values(array_unique(array_map('intval', $scopeOfertas['excluded_subcategory_ids'] ?? [])));
+        $clauses = [
+            // 1ra prioridad: productos marcados manualmente con "Poner en oferta" (en_oferta = 1)
+            'CASE WHEN COALESCE(en_oferta, 0) != 0 THEN 1 ELSE 0 END DESC',
+        ];
 
-        if (!$allCategories && !$productIds && !$categoryIds) {
-            return null;
+        // 2do criterio: productos con stock disponible antes que agotados
+        $stockCols = array_values(array_filter(
+            Schema::getColumnListing('products'),
+            fn (string $col) => (bool) preg_match('/^cantidadSucursal\d+$/', $col)
+        ));
+        if ($stockCols) {
+            $sumSql = implode(' + ', array_map(fn (string $c) => "COALESCE({$c}, 0)", $stockCols));
+            $clauses[] = "CASE WHEN ({$sumSql}) > 0 THEN 1 ELSE 0 END DESC";
         }
 
-        if ($allCategories) {
-            $cond = '1 = 1';
-        } else {
-            $parts = [];
-            if ($productIds) {
-                $parts[] = 'id IN (' . implode(',', $productIds) . ')';
+        // 3er criterio: encabezan los productos más vendidos (desde caché de 2 horas, 0 joins)
+        $ranking = app(\App\Services\TiendaWebService::class)->rankingMasVendidos();
+        if (!empty($ranking)) {
+            $topIds = array_values(array_unique(array_map('intval', array_keys($ranking))));
+            $clauses[] = 'CASE WHEN id IN (' . implode(',', $topIds) . ') THEN 1 ELSE 0 END DESC';
+        }
+
+        // 4to criterio: de mayor % de descuento efectivo real al menor (incluyendo promociones web activas)
+        $clauses[] = $this->buildEffectiveDiscountSql($agenciaId) . ' DESC';
+
+        // 5to criterio: desempate por volumen de unidades vendidas entre los más vendidos
+        if (!empty($ranking)) {
+            $whenParts = [];
+            foreach (array_slice($ranking, 0, 150, true) as $pid => $qty) {
+                $idInt = (int) $pid;
+                $qtyNum = round((float) $qty, 2);
+                if ($idInt > 0 && $qtyNum > 0) {
+                    $whenParts[] = "WHEN {$idInt} THEN {$qtyNum}";
+                }
             }
-            if ($categoryIds) {
-                $parts[] = 'category_id IN (' . implode(',', $categoryIds) . ')';
+            if ($whenParts) {
+                $clauses[] = 'CASE id ' . implode(' ', $whenParts) . ' ELSE 0 END DESC';
             }
-            $cond = '(' . implode(' OR ', $parts) . ')';
         }
 
-        if ($excludedSubIds) {
-            $cond .= ' AND (subcategory_id IS NULL OR subcategory_id NOT IN (' . implode(',', $excludedSubIds) . '))';
+        $clauses[] = 'id DESC';
+
+        return $clauses;
+    }
+
+    private function buildEffectiveDiscountSql(?int $agenciaId): string
+    {
+        $meta = $this->promotionPricing->activeDiscountRules('web', $agenciaId);
+        $rules = $meta['rules'] ?? [];
+        $excludedSubIds = array_values(array_unique(array_map('intval', $meta['excluded_subcategory_ids'] ?? [])));
+        $expr = 'COALESCE(porcentaje, 0)';
+
+        foreach ($rules as $rule) {
+            $pct = round((float) ($rule['porcentaje'] ?? 0), 2);
+            if ($pct <= 0) {
+                continue;
+            }
+            $alcance = $rule['alcance'] ?? '';
+            $cond = null;
+            if ($alcance === 'TODAS_CATEGORIAS') {
+                $cond = '1 = 1';
+            } elseif ($alcance === 'CATEGORIA' && !empty($rule['category_id'])) {
+                $cond = 'category_id = ' . (int) $rule['category_id'];
+            } elseif ($alcance === 'PRODUCTOS' && !empty($rule['product_ids'])) {
+                $ids = array_values(array_unique(array_map('intval', $rule['product_ids'])));
+                $cond = 'id IN (' . implode(',', $ids) . ')';
+            }
+            if ($cond === null) {
+                continue;
+            }
+            if ($excludedSubIds) {
+                $cond .= ' AND (subcategory_id IS NULL OR subcategory_id NOT IN (' . implode(',', $excludedSubIds) . '))';
+            }
+            $expr = "CASE WHEN ({$cond}) AND {$pct} > ({$expr}) THEN {$pct} ELSE ({$expr}) END";
         }
 
-        return "CASE WHEN {$cond} THEN 1 ELSE 0 END DESC";
+        return $expr;
     }
 }

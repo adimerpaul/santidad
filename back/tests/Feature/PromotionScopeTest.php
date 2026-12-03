@@ -299,36 +299,75 @@ class PromotionScopeTest extends TestCase
         }
     }
 
-    public function test_mostrar_en_ofertas_products_have_priority_and_render_oferta_especial_badge(): void
+    public function test_manual_offers_are_first_then_promo_offers_headed_by_top_sellers_per_category_and_discount(): void
     {
-        // Producto 4 tiene oferta manual 25% (en_oferta = 1, mostrar_en_ofertas = false)
-        DB::table('products')->where('id', 4)->update(['en_oferta' => true, 'porcentaje' => 25]);
+        Schema::create('sales', function (Blueprint $t) {
+            $t->id();
+            $t->dateTime('fechaEmision');
+            $t->string('estado')->default('ACTIVO');
+            $t->string('tipoVenta')->default('Ingreso');
+        });
+        Schema::create('details', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('sale_id');
+            $t->unsignedBigInteger('product_id')->nullable();
+            $t->decimal('cantidad', 10, 2)->default(1);
+        });
+        if (!Schema::hasColumn('products', 'imagen')) {
+            Schema::table('products', function (Blueprint $t) {
+                $t->string('imagen')->nullable();
+                $t->integer('cantidadSucursal1')->default(10);
+            });
+        }
 
-        // Promoción con mostrar_en_ofertas = true aplica a Producto 1 (15%, porcentaje individual 0)
+        // Producto 4: manual "Poner en oferta" (15%) -> DEBE SER 1RA PRIORIDAD aunque su % sea menor que otros
+        DB::table('products')->where('id', 4)->update(['en_oferta' => true, 'porcentaje' => 15, 'cantidadSucursal1' => 5]);
+
+        // Productos en promoción general (10%), con distintos descuentos individuales pero en_oferta = false:
+        // Producto 1 (Cat 1, 20%, MÁS VENDIDO: 50 uds)
+        // Producto 2 (Cat 2, 12%, MÁS VENDIDO: 30 uds)
+        // Producto 5 (Cat 1, 25%, CERO VENTAS -> no debe ganarle a los más vendidos 1 y 2!)
+        DB::table('products')->where('id', 1)->update(['en_oferta' => false, 'porcentaje' => 20, 'category_id' => 1, 'cantidadSucursal1' => 10]);
+        DB::table('products')->where('id', 2)->update(['en_oferta' => false, 'porcentaje' => 12, 'category_id' => 2, 'cantidadSucursal1' => 10]);
+        DB::table('products')->insert([
+            'id' => 5, 'nombre' => 'Producto poco conocido', 'precio' => 100,
+            'porcentaje' => 25, 'category_id' => 1, 'en_oferta' => false, 'cantidadSucursal1' => 10,
+        ]);
+
+        DB::table('sales')->insert(['id' => 1, 'fechaEmision' => now()->subDays(2), 'estado' => 'ACTIVO', 'tipoVenta' => 'Ingreso']);
+        DB::table('details')->insert([
+            ['sale_id' => 1, 'product_id' => 1, 'cantidad' => 50],
+            ['sale_id' => 1, 'product_id' => 2, 'cantidad' => 30],
+        ]);
+        Cache::forget('tienda_web_sales_rank_60_400');
+
         $this->createPromotion([
-            'nombre' => 'PROMO DESTACADA',
-            'porcentaje' => 15,
-            'alcance' => 'PRODUCTOS',
-            'product_ids' => [1],
+            'nombre' => 'NAVIDAD A PRECIO SOLIDARIO',
+            'porcentaje' => 10,
+            'alcance' => 'TODAS_CATEGORIAS',
             'mostrar_en_ofertas' => true,
         ]);
 
-        // En el listado de ofertas web, Producto 1 (mostrar_en_ofertas = true) sale ANTES que Producto 4 (solo en_oferta manual)
+        // En /api/productos?ofertas=1&orden=descuento (Ver descuentos):
+        // 1ro: Producto 4 (manual en_oferta = true)
+        // 2do y 3ro: Productos más vendidos (1 con 20% y luego 2 con 12%, de mayor a menor descuento!)
+        // Último: Producto 5 (sin ventas recientes, aunque tenga 25%)
         $rows = $this->getJson('/api/productos?ofertas=1&orden=descuento')->assertOk()->json('data');
-        $this->assertSame([1, 4], array_column($rows, 'id'));
+        $this->assertSame([4, 1, 2, 5], array_column($rows, 'id'));
 
+        // En el carrusel de portada con límite 3: entra 1ro el manual (4) y luego el más vendido de Cat 1 (1) y Cat 2 (2), dejando fuera al desconocido (5)
         $store = app(\App\Services\TiendaWebService::class);
-        $specialCard = $store->presentar(Product::findOrFail(1), collect());
-        $manualCard = $store->presentar(Product::findOrFail(4), collect());
+        $sucursales = collect([(object) ['id' => 1, 'corto' => 'SANTIDAD-DIVINA S.R.L. 1']]);
+        $candidatos = collect($rows)->map(fn ($r) => $store->presentar(
+            tap(Product::findOrFail($r['id']), fn ($m) => $m->setAttribute('en_oferta_manual', (bool) $m->en_oferta)),
+            $sucursales
+        ));
+        $portada = app(\App\Http\Controllers\TiendaWebController::class)->seleccionarOfertasPortada($candidatos, 3);
+        $this->assertSame([4, 1, 2], $portada->pluck('id')->all());
 
-        $this->assertTrue($specialCard->ofertaEspecial);
-        $this->assertFalse($manualCard->ofertaEspecial);
-
-        $specialHtml = view('tienda.partials.card', ['p' => $specialCard])->render();
-        $manualHtml = view('tienda.partials.card', ['p' => $manualCard])->render();
-
-        $this->assertStringContainsString('Oferta especial', $specialHtml);
-        $this->assertStringContainsString('pcard-special', $specialHtml);
-        $this->assertStringNotContainsString('Oferta especial', $manualHtml);
+        // Tanto manuales como promociones con mostrar_en_ofertas renderizan el badge Oferta especial
+        $htmlManual = view('tienda.partials.card', ['p' => $portada[0]])->render();
+        $this->assertStringContainsString('Oferta especial', $htmlManual);
+        $this->assertStringContainsString('pcard-special', $htmlManual);
     }
 }

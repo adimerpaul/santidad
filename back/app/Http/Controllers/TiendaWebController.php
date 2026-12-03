@@ -25,16 +25,10 @@ class TiendaWebController extends Controller
     {
         $sucursales = $this->tienda->sucursales();
 
-        $descuentos = $this->listar(['ofertas' => 1, 'orden' => 'descuento', 'per_page' => 60], $sucursales)
+        $candidatos = $this->listar(['ofertas' => 1, 'orden' => 'descuento', 'per_page' => 240], $sucursales)
             ->filter(fn ($p) => $p->descuento)
-            ->sort(fn ($a, $b) =>
-                ((int) $b->ofertaEspecial <=> (int) $a->ofertaEspecial)
-                ?: ((int) !$b->agotado <=> (int) !$a->agotado)
-                ?: ((float) $b->pct <=> (float) $a->pct)
-                ?: ((int) $b->id <=> (int) $a->id)
-            )
-            ->take(24)
             ->values();
+        $descuentos = $this->seleccionarOfertasPortada($candidatos, 24);
 
         return view('tienda.home', [
             'sucursales'  => $sucursales,
@@ -73,12 +67,7 @@ class TiendaWebController extends Controller
         if ($f['descuento']) {
             $productos = $productos->filter(fn ($p) => $p->descuento);
             if ($f['orden'] === '' || $f['orden'] === 'descuento') {
-                $productos = $productos->sort(fn ($a, $b) =>
-                    ((int) $b->ofertaEspecial <=> (int) $a->ofertaEspecial)
-                    ?: ((int) !$b->agotado <=> (int) !$a->agotado)
-                    ?: ((float) $b->pct <=> (float) $a->pct)
-                    ?: ((int) $b->id <=> (int) $a->id)
-                );
+                $productos = $productos->sort(fn ($a, $b) => $this->compararOfertas($a, $b));
             }
             $productos = $productos->values();
         }
@@ -203,5 +192,96 @@ class TiendaWebController extends Controller
         return $this->api->productos(new Request($params))
             ->getCollection()
             ->map(fn ($p) => $this->tienda->presentar($p, $sucursales));
+    }
+
+    /**
+     * Ordena ofertas para /descuentos:
+     * 1) Manuales ("Poner en oferta") primero
+     * 2) Con stock antes que agotados
+     * 3) Encabezan los productos más vendidos
+     * 4) Mayor % de descuento al menor (y desempate por unidades vendidas)
+     */
+    private function compararOfertas(object $a, object $b): int
+    {
+        return ((int) $b->ofertaManual <=> (int) $a->ofertaManual)
+            ?: ((int) !$b->agotado <=> (int) !$a->agotado)
+            ?: ((int) ($b->ventasRecientes > 0) <=> (int) ($a->ventasRecientes > 0))
+            ?: ((float) $b->pct <=> (float) $a->pct)
+            ?: ((float) $b->ventasRecientes <=> (float) $a->ventasRecientes)
+            ?: ((int) $b->sucursalesConStock <=> (int) $a->sucursalesConStock)
+            ?: ((int) $b->id <=> (int) $a->id);
+    }
+
+    /**
+     * Selección para el carrusel de inicio ("Ofertas de la semana"):
+     * 1ra prioridad: todos los marcados manualmente con "Poner en oferta".
+     * 2da prioridad: de las promociones con mostrar_en_ofertas, toma los más vendidos de cada categoría
+     *                y los presenta de mayor a menor % de descuento.
+     */
+    public function seleccionarOfertasPortada(\Illuminate\Support\Collection $candidatos, int $limite = 24): \Illuminate\Support\Collection
+    {
+        $manuales = $candidatos
+            ->filter(fn ($p) => $p->ofertaManual)
+            ->sort(fn ($a, $b) => $this->compararOfertas($a, $b))
+            ->values();
+
+        if ($manuales->count() >= $limite) {
+            return $manuales->take($limite)->values();
+        }
+
+        $faltantes = $limite - $manuales->count();
+        $promos = $candidatos->reject(fn ($p) => $p->ofertaManual)->values();
+        $conStock = $promos->reject(fn ($p) => $p->agotado)->values();
+        $pool = $conStock->count() >= $faltantes ? $conStock : $promos;
+
+        // Agrupar por categoría, ordenando cada categoría primero por los más vendidos de esa categoría
+        $porCategoria = $pool
+            ->groupBy(fn ($p) => (int) ($p->categoriaId ?? 0))
+            ->map(fn ($items) => $items->sort(fn ($a, $b) =>
+                ((int) !$b->agotado <=> (int) !$a->agotado)
+                ?: ((int) ($b->ventasRecientes > 0) <=> (int) ($a->ventasRecientes > 0))
+                ?: ((float) $b->ventasRecientes <=> (float) $a->ventasRecientes)
+                ?: ((int) $b->tieneFotoPropia <=> (int) $a->tieneFotoPropia)
+                ?: ((float) $b->pct <=> (float) $a->pct)
+                ?: ((int) $b->sucursalesConStock <=> (int) $a->sucursalesConStock)
+                ?: ((int) $b->id <=> (int) $a->id)
+            )->values())
+            ->sortByDesc(function ($items) {
+                $top = $items->first();
+                return sprintf(
+                    '%d-%08.2f-%010.2f',
+                    $top->ventasRecientes > 0 ? 1 : 0,
+                    (float) $top->pct,
+                    (float) $top->ventasRecientes
+                );
+            })
+            ->values()
+            ->all();
+
+        $seleccionPromos = collect();
+        $ronda = 0;
+        while ($seleccionPromos->count() < $faltantes && !empty($porCategoria)) {
+            $huboEnRonda = false;
+            foreach ($porCategoria as $itemsCat) {
+                if (isset($itemsCat[$ronda])) {
+                    $seleccionPromos->push($itemsCat[$ronda]);
+                    $huboEnRonda = true;
+                    if ($seleccionPromos->count() >= $faltantes) {
+                        break 2;
+                    }
+                }
+            }
+            if (!$huboEnRonda) {
+                break;
+            }
+            $ronda++;
+        }
+
+        // Dentro de la 2da prioridad ya balanceada por categoría, mostrar de mayor a menor % de descuento encabezando más vendidos
+        $seleccionPromos = $seleccionPromos
+            ->sort(fn ($a, $b) => $this->compararOfertas($a, $b))
+            ->values();
+
+        return $manuales->concat($seleccionPromos)->take($limite)->values();
     }
 }

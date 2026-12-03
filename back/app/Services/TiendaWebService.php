@@ -10,6 +10,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 /**
@@ -175,10 +176,17 @@ class TiendaWebService
         ]);
     }
 
-    /** Productos más vendidos (misma consulta que SalesController@topSellers). */
-    public function masVendidos(int $dias = 30, int $limite = 16): Collection
+    /**
+     * Mapa cacheado [product_id => unidades_vendidas] de los productos más vendidos.
+     * Ejecuta 1 sola consulta cada 2 horas y se reutiliza en Más vendidos y Ofertas sin carga extra.
+     */
+    public function rankingMasVendidos(int $dias = 60, int $limite = 400): array
     {
-        $ids = Cache::remember("tienda_web_top_{$dias}_{$limite}", now()->addHour(), function () use ($dias, $limite) {
+        return Cache::remember("tienda_web_sales_rank_{$dias}_{$limite}", now()->addHours(2), function () use ($dias, $limite) {
+            if (!Schema::hasTable('details') || !Schema::hasTable('sales')) {
+                return [];
+            }
+
             return DB::table('details as d')
                 ->join('sales as s', 's.id', '=', 'd.sale_id')
                 ->whereBetween('s.fechaEmision', [Carbon::now()->subDays($dias - 1)->startOfDay(), Carbon::now()->endOfDay()])
@@ -188,10 +196,18 @@ class TiendaWebService
                 ->select('d.product_id', DB::raw('SUM(d.cantidad) as total'))
                 ->groupBy('d.product_id')
                 ->orderByDesc('total')
-                ->limit($limite * 2)
-                ->pluck('d.product_id')
+                ->limit($limite)
+                ->pluck('total', 'd.product_id')
+                ->mapWithKeys(fn ($total, $pid) => [(int) $pid => (float) $total])
                 ->all();
         });
+    }
+
+    /** Productos más vendidos (reutiliza el ranking en caché de 2 horas). */
+    public function masVendidos(int $dias = 60, int $limite = 16): Collection
+    {
+        $ranking = $this->rankingMasVendidos($dias, max($limite * 4, 400));
+        $ids = array_slice(array_keys($ranking), 0, $limite * 2);
 
         if (empty($ids)) {
             return collect();
@@ -215,6 +231,7 @@ class TiendaWebService
     public function presentar(Product $p, ?Collection $sucursales = null, bool $topVentas = false): object
     {
         $sucursales ??= $this->sucursales();
+        $ranking = $this->rankingMasVendidos();
         $pricing = $this->promotionPricing->resolve($p, 'web', null);
         $antes  = (float) $pricing['precio_original'];
         $precio = (float) $pricing['precio_venta'];
@@ -240,13 +257,20 @@ class TiendaWebService
         };
 
         $slug = Str::slug($p->nombre) ?: 'producto';
+        $imgUrl = $this->imagenUrl($p->imagen);
+        $esOfertaManual = array_key_exists('en_oferta_manual', $p->getAttributes())
+            ? (bool) $p->getAttribute('en_oferta_manual')
+            : (bool) $p->en_oferta;
+        $esPromoOferta = !empty($pricing['mostrar_en_ofertas']);
+        $ventasRecientes = (float) ($ranking[(int) $p->id] ?? 0);
 
         return (object) [
             'id'          => $p->id,
             'nombre'      => $p->nombre,
             'slug'        => $slug,
             'url'         => route('tienda.producto', [$p->id, $slug]),
-            'img'         => $this->imagenUrl($p->imagen),
+            'img'         => $imgUrl,
+            'tieneFotoPropia' => !str_ends_with($imgUrl, '/productDefault.jpg'),
             'lab'         => $p->marca ?: ($p->distribuidora ?: ''),
             'categoriaId' => $p->category_id,
             'unidad'      => mb_strtolower($p->unidad ?: 'unidad'),
@@ -255,7 +279,11 @@ class TiendaWebService
             'antes'       => $antes,
             'pct'         => $pct,
             'descuento'   => $pct > 0,
-            'ofertaEspecial' => $pct > 0 && !empty($pricing['mostrar_en_ofertas']),
+            'ofertaManual' => $pct > 0 && $esOfertaManual,
+            'ofertaPromocion' => $pct > 0 && !$esOfertaManual && $esPromoOferta,
+            'ofertaEspecial' => $pct > 0 && ($esOfertaManual || $esPromoOferta),
+            'ventasRecientes' => $ventasRecientes,
+            'sucursalesConStock' => count($donde),
             'promocion'   => $pricing['promocion_nombre'] ?? null,
             'promocionEtiqueta' => $pricing['promocion_etiqueta'] ?? null,
             'stock'       => $stock,
