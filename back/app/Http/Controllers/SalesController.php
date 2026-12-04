@@ -191,6 +191,15 @@ class SalesController extends Controller
             }
             $montoCalculadoCentavos = $montoBaseCentavos + $aporteCentavos - $descuentoCentavos;
             $montoTotalCentavos = Money::roundCentsToTenth($montoCalculadoCentavos);
+            if ($seFactura && $montoTotalCentavos <= 0) {
+                throw new \DomainException('Una factura con NIT/CI no puede quedar en Bs 0,00. Reduce el descuento manual o emite sin NIT.');
+            }
+            if ($descuentoCentavos > 0 && $aporteCentavos === 0 && $montoBaseCentavos >= $montoTotalCentavos) {
+                // La suma de subtotales menos descuentoAdicional debe coincidir
+                // exactamente con el total cobrado (redondeado a Bs 0,10) para SIAT.
+                $descuentoCentavos = $montoBaseCentavos - $montoTotalCentavos;
+                $montoCalculadoCentavos = $montoTotalCentavos;
+            }
 
             $aporte = Money::fromCents($aporteCentavos);
             $descuento = Money::fromCents($descuentoCentavos);

@@ -17,8 +17,8 @@ use Illuminate\Support\Facades\DB;
  */
 class DashboardController extends Controller
 {
-    /** Monto real de la venta: el total menos el descuento aplicado. */
-    private const NETO = 'sales.montoTotal - COALESCE(sales.descuento, 0)';
+    /** Monto real cobrado de la venta (ya incluye el descuento aplicado). */
+    private const NETO = 'sales.montoTotal';
 
     public function resumen(Request $request)
     {

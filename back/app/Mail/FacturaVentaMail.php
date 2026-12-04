@@ -122,7 +122,13 @@ class FacturaVentaMail extends Mailable
             ? '"Este documento es la Representación Gráfica de un Documento Fiscal Digital emitido en una modalidad de facturación en línea"'
             : '"Este documento es la Representación Gráfica de un Documento Fiscal Digital emitido fuera de línea, verifique su envío con su proveedor o en la página web www.impuestos.gob.bo"';
 
-        $montoTotal = number_format((float) $xml->cabecera->montoTotal, 2);
+        $montoTotalNum = (float) $xml->cabecera->montoTotal;
+        $descuentoNum  = max(0.0, (float) ($xml->cabecera->descuentoAdicional ?? 0));
+        $subTotalNum   = round($montoTotalNum + $descuentoNum, 2);
+
+        $subTotalFactura  = number_format($subTotalNum, 2);
+        $descuentoFactura = number_format($descuentoNum, 2);
+        $montoTotal       = number_format($montoTotalNum, 2);
 
         return <<<HTML
 <!doctype html>
@@ -222,12 +228,12 @@ class FacturaVentaMail extends Mailable
                 <tr>
                     <td colspan="4"></td>
                     <td class="border right xs" colspan="2">SUBTOTAL Bs</td>
-                    <td class="border right">{$montoTotal}</td>
+                    <td class="border right">{$subTotalFactura}</td>
                 </tr>
                 <tr>
                     <td colspan="4"></td>
                     <td class="border right xs" colspan="2">DESCUENTO Bs</td>
-                    <td class="border right">0.00</td>
+                    <td class="border right">{$descuentoFactura}</td>
                 </tr>
                 <tr>
                     <td colspan="4"></td>

@@ -8,6 +8,7 @@ use App\Models\Cuis;
 use App\Models\FacturaNumeracion;
 use App\Models\Sales;
 use App\Models\SiatEnvio;
+use App\Support\Money;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Storage;
 
@@ -651,6 +652,7 @@ class FacturacionSiatService
         ]);
 
         $detalles = '';
+        $sumaSubTotalesCentavos = 0;
         foreach ($sale->details as $detail) {
             $actividadEconomica = $detail->actividadEconomica ?: '4772100';
             $codigoProductoSin  = $detail->codigoProductoSin  ?: '1003655';
@@ -658,6 +660,8 @@ class FacturacionSiatService
             $descripcion        = $this->xmlValue($detail->descripcion ?: 'PRODUCTO');
             $cantidad           = number_format((float) $detail->cantidad, 2, '.', '');
             $precioUnitario     = number_format((float) $detail->precioUnitario, 2, '.', '');
+            $subTotalCentavos   = Money::toCents($detail->subTotal);
+            $sumaSubTotalesCentavos += $subTotalCentavos;
             $subTotal           = number_format((float) $detail->subTotal, 2, '.', '');
 
             $detalles .= <<<XML
@@ -689,11 +693,19 @@ XML;
         $nombreRazonSocial = $this->xmlValue((string) ($client->nombreRazonSocial ?: 'SIN NOMBRE'));
         $numeroDocumento   = $this->xmlValue((string) ($client->numeroDocumento   ?: '0'));
         $codigoCliente     = $client->id ?: 0;
-        $codigoMetodoPago  = $this->codigoMetodoPago($sale->metodoPago);
-        $montoTotal        = number_format((float) $sale->montoTotal, 2, '.', '');
+        $codigoMetodoPago     = $this->codigoMetodoPago($sale->metodoPago);
+        $montoTotalCentavos   = Money::toCents($sale->montoTotal);
+        $descuentoXmlCentavos = Money::toCents($sale->descuento ?? 0);
+        if (Money::toCents($sale->aporte ?? 0) === 0) {
+            $diferenciaCentavos = $sumaSubTotalesCentavos - $montoTotalCentavos;
+            if ($diferenciaCentavos >= 0 && ($descuentoXmlCentavos > 0 || $diferenciaCentavos <= 10)) {
+                $descuentoXmlCentavos = $diferenciaCentavos;
+            }
+        }
+        $montoTotal           = number_format((float) $sale->montoTotal, 2, '.', '');
 
-        $descuentoAdicional = $sale->descuento && (float) $sale->descuento > 0
-            ? '<descuentoAdicional>' . number_format((float) $sale->descuento, 2, '.', '') . '</descuentoAdicional>'
+        $descuentoAdicional = $descuentoXmlCentavos > 0
+            ? '<descuentoAdicional>' . number_format((float) Money::fromCents($descuentoXmlCentavos), 2, '.', '') . '</descuentoAdicional>'
             : '<descuentoAdicional xsi:nil="true"/>';
 
         $complementoXml = $client->complemento
