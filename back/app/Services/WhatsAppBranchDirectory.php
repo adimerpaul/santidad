@@ -241,6 +241,9 @@ class WhatsAppBranchDirectory
         }
         $name = trim(preg_replace('/\b(farmacias?|fcia|srl|suc|sucursal|agencia|la|del|de)\b/', ' ', $name));
         $name = trim(preg_replace('/\s+/', ' ', $name));
+        if (preg_match('/^santidad divina (i|ii|iii|iv|v|vi|vii|viii|ix|x)\b/', $name, $roman)) {
+            $commonNames[] = 'santidad ' . $roman[1];
+        }
 
         $genericWords = ['terminal', 'casa', 'matriz', 'central', 'santidad', 'divina', 'parque', 'union', 'mercado', 'iii', 'iv'];
         $tokens = array_filter(

@@ -64,6 +64,12 @@ class WhatsAppAiToolkit
             $plan = $this->conversation->plan($case, $cleanMessage, $choice, $location);
             return $this->package($plan, [], $this->emptyGrounding($sanitized), []);
         }
+        $expiredCtx = $case->whatsapp_context_expires_at?->isPast();
+        $activeMemory = !$expiredCtx ? ($case->whatsapp_context ?? []) : [];
+        if ($choice === null && $location === null
+            && ($followUp = $this->conversation->productPriceOrMapFollowUp($cleanMessage, $activeMemory)) !== null) {
+            return $this->package($followUp, [], $this->emptyGrounding($sanitized), $followUp['context']['intents']);
+        }
         foreach ($toolCalls as $call) {
             $args = is_array($call['arguments'] ?? null) ? $call['arguments'] : [];
             $searchArg = trim((string) ($args['busqueda'] ?? ''));
@@ -90,8 +96,6 @@ class WhatsAppAiToolkit
         }
 
         // Explicit product rejection / correction ("no es ese", "ninguno de esos", "no es ese, busco otro")
-        $expiredCtx = $case->whatsapp_context_expires_at?->isPast();
-        $activeMemory = !$expiredCtx ? ($case->whatsapp_context ?? []) : [];
         if ($choice === null && $location === null
             && (!empty($activeMemory['product_id']) || !empty($activeMemory['product_choices']))
             && WhatsAppIntentDetector::isProductRejectionText($normalizedRaw)
@@ -233,6 +237,7 @@ class WhatsAppAiToolkit
     ): array {
         $expired = $case->whatsapp_context_expires_at?->isPast();
         $memory = !$expired ? ($case->whatsapp_context ?? []) : [];
+        unset($memory['pending_price_confirmation']);
         $branches = $this->directory->active();
         $now = CarbonImmutable::now(WhatsAppBranchDirectory::ZONE);
 
@@ -513,6 +518,7 @@ class WhatsAppAiToolkit
                 $only = $sortedStock->count() === 1 ? $sortedStock->first() : null;
                 $memory['branch_id'] = $only?->id;
                 $memory['branch_confirmed'] = $only !== null;
+                $memory['pending_price_confirmation'] = !$priceAsked && $sortedStock->isNotEmpty();
                 unset($memory['pending_availability'], $memory['pending_price']);
                 return [
                     'memory' => $memory,

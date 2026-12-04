@@ -53,7 +53,7 @@ class WhatsAppIntentDetector
             'pagos' => '/\b(formas? de pago|metodos? de pago|medios? de pago|como (?:les |se )?pag[ao]|aceptan (?:qr|tarjeta|efectivo|transferencia|dolares)|pagar con (?:qr|tarjeta|transferencia|efectivo)|tienen qr|pago por qr|factura[sn]?|emiten factura|dan factura|con nit)\b/',
             'promociones' => '/\b(promoci(?:on|ones)|promos?|ofertas?|descuentos?|rebajas?)\b/',
             'cercana' => '/\b(cerca|cercan[ao]|cual me queda|mas proxima)\b/',
-            'direccion' => '/\b(ubicacion(?:es)?|direccion(?:es)?|mapas?|donde|como llego)\b/',
+            'direccion' => '/\b(ubicacion(?:es)?|direccion(?:es)?|mapas?|gps|google maps|donde|como llego)\b/',
             'sucursales' => '/\b(?:lista|listado|directorio) (?:de )?(?:las |sus )?sucur[sz]ales\b'
                 . '|\b(?:que|ke|cuales|cuantas) (?:son )?(?:las |sus )?sucur[sz]ales(?: (?:tienen?|hay|existen))?(?: en oruro)?[ .]*$'
                 . '|\b(?:donde tienen?|tienen?) sucur[sz]ales(?: en oruro)?[ .]*$|^(?:las |sus )?sucur[sz]ales[ .]*$/',

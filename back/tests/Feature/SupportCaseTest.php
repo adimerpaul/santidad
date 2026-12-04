@@ -3100,5 +3100,29 @@ class SupportCaseTest extends TestCase
         $this->assertStringContainsString('24 Horas + Feriados', $reply);
         $this->assertStringContainsString('✅ *FARMACIA POTOSI (MERCADO BOLIVAR)*', $reply);
         $this->assertStringContainsString('📍 Dirección: Adolfo Mier Nº 445 entre Tejerina y Tarapaca', $reply);
+        $this->assertStringEndsWith('¿Deseas conocer su precio?', $reply);
+
+        DB::table('agencias')->where('id', 2)->update([
+            'nombre' => 'SANTIDAD DIVINA II (PARQUE DE LA UNION)',
+            'direccion' => 'Rodríguez Nº 526 entre 6 de Octubre y La Paz',
+            'gps' => 'https://maps.google.com/?q=-17.96,-67.11',
+        ]);
+        $case->refresh();
+        $toolkit = app(\App\Services\WhatsAppAiToolkit::class);
+        $price = $toolkit->run($case, 'Sí, por favor')['plan'];
+        $this->assertStringContainsString('Bs 68,00', $price['reply'][0]);
+        $this->assertNull($price['reply'][2] ?? null);
+        $mixed = $toolkit->run($case, 'Si precio, y GPS de Santidad II', toolCalls: [
+            ['name' => 'consultar_productos', 'arguments' => ['incluir_precio' => true]],
+        ]);
+        $this->assertStringContainsString('Bs 68,00', $mixed['facts']);
+        $this->assertStringContainsString('https://maps.google.com/?q=-17.96,-67.11', $mixed['facts']);
+        $this->assertStringContainsString('Rodríguez Nº 526', $mixed['facts']);
+        $this->assertNull($mixed['plan']['reply'][2] ?? null);
+        $this->assertNull($mixed['plan']['product_image'] ?? null);
+        $this->assertSame(2, $mixed['plan']['context']['branch_id']);
+        $this->travel(10)->seconds();
+        $this->postWhatsAppText('wamid.sol.3', 'Si precio, y GPS de Santidad II', sender: $sender)->assertOk();
+        $this->assertStringContainsString('https://maps.google.com/?q=-17.96,-67.11', $this->lastBotText());
     }
 }

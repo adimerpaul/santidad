@@ -55,6 +55,11 @@ class WhatsAppConversation
             $intents = ['disponibilidad'];
         }
         $intent = $intents[0];
+        if ($choice === null && $location === null && !isset(self::HANDOFFS[$intent])
+            && ($followUp = $this->productPriceOrMapFollowUp($message, $memory)) !== null) {
+            return $followUp;
+        }
+        unset($memory['pending_price_confirmation']);
         if (in_array($text, ['0', 'menu'], true)) {
             return null;
         }
@@ -700,6 +705,7 @@ class WhatsAppConversation
             $only = $branchesWithStock->count() === 1 ? $branchesWithStock->first() : null;
             $memory['branch_id'] = $only?->id;
             $memory['branch_confirmed'] = $only !== null;
+            $memory['pending_price_confirmation'] = !$priceRequested && $branchesWithStock->isNotEmpty();
             unset($memory['pending_availability'], $memory['pending_price']);
             $replyText = $this->formatAllBranchesProductText($product, $branchesWithStock, $priceRequested);
 
@@ -1119,7 +1125,7 @@ class WhatsAppConversation
             : "¡Con gusto! 😊 Contamos con disponibilidad de *{$product->nombre}* en estas *{$count} sucursales*:";
 
         if ($priceRequested) {
-            $price = $this->catalog->price($product, $sorted->first());
+            $price = $this->catalog->pricingDetails($product)['precio_final_bs'] ?? null;
             if ($price) {
                 $header .= "\n💰 Precio en sucursal: *Bs {$price}*";
             }
@@ -1141,9 +1147,71 @@ class WhatsAppConversation
 
         $footer = $priceRequested
             ? '¿Deseas la ubicación en Google Maps de alguna sucursal o consultar otro producto?'
-            : '¿Deseas conocer su precio o la ubicación en Google Maps de alguna sucursal?';
+            : '¿Deseas conocer su precio?';
 
         return $header . "\n\n" . implode("\n\n", $blocks) . "\n\n" . $footer;
+    }
+
+    public function productPriceOrMapFollowUp(string $message, array $memory): ?array
+    {
+        if (empty($memory['product_id'])) {
+            return null;
+        }
+        $text = $this->language->normalize($message);
+        $askingPrice = (bool) preg_match('/\b(precio|cuanto cuesta|cuanto vale|cuanto sale)\b/', $text)
+            || (!empty($memory['pending_price_confirmation']) && preg_match('/^si(?: por favor)?[ .]*$/', $text));
+        $askingMap = (bool) preg_match('/\b(gps|google maps|mapa|ubicacion|direccion)\b/', $text);
+        if (!$askingPrice && !$askingMap) {
+            return null;
+        }
+        if (!$askingMap && !empty($memory['branch_confirmed']) && empty($memory['pending_price_confirmation'])) {
+            return null;
+        }
+
+        $matches = $this->directory->match($message, $this->directory->active(), false);
+        if ($matches->count() > 1) {
+            return null;
+        }
+        $branch = $matches->first();
+        $remaining = $branch ? $this->directory->withoutBranch($message, $branch) : $text;
+        $remaining = preg_replace('/\b(?:si|y|su|sus|el|la|de|del|por favor|me das|dame|pasa|pasame|quiero|cual es|en|ahi|alli|esa|ese|cuanto cuesta|cuanto vale|cuanto sale|precio|gps|google maps|mapa|ubicacion|direccion)\b/', '', $remaining);
+        if (trim($remaining, " .\t\n\r") !== '') {
+            return null;
+        }
+        if (!$branch && preg_match('/\b(ahi|alli|esa|ese)\b/', $text) && !empty($memory['branch_confirmed'])) {
+            $branch = $this->directory->active()->firstWhere('id', (int) $memory['branch_id']);
+        }
+        $product = $this->catalog->find((int) $memory['product_id']);
+        if (!$product || (!$askingPrice && !$branch)) {
+            return null;
+        }
+
+        $lines = [];
+        if ($askingPrice) {
+            $price = $this->catalog->pricingDetails($product, $branch)['precio_final_bs'] ?? null;
+            $lines[] = $price ? "El precio de *{$product->nombre}* es *Bs {$price}*."
+                : "El equipo puede confirmarte el precio de *{$product->nombre}*.";
+        }
+        if ($askingMap && $branch) {
+            $lines[] = '*' . WhatsAppBranchDirectory::proseName($branch) . '*';
+            if (trim((string) $branch->direccion) !== '') {
+                $lines[] = "📍 Dirección: {$branch->direccion}";
+            }
+            $map = $this->directory->mapUrl($branch);
+            $lines[] = $map ? "Google Maps: {$map}" : 'El enlace del mapa está por confirmar.';
+        } elseif ($askingMap) {
+            $lines[] = '¿De qué sucursal deseas la ubicación?';
+        }
+
+        $memory['intents'] = array_keys(array_filter(['precio' => $askingPrice, 'direccion' => $askingMap]));
+        $memory['pending'] = $askingMap && !$branch ? 'branch' : null;
+        $memory['unknown'] = 0;
+        unset($memory['pending_price'], $memory['pending_price_confirmation'], $memory['pending_availability'], $memory['pending_all_branches']);
+        if ($branch) {
+            $memory['branch_id'] = $branch->id;
+            $memory['branch_confirmed'] = true;
+        }
+        return $this->result(implode("\n", $lines), $memory) + ['introduce' => false, 'skip_ai_rewrite' => true];
     }
 
     public function buildProductChoiceInteractive(Collection $matches, int $quantity = 1, bool $allBranches = false, bool $priceRequested = false): array

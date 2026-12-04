@@ -45,7 +45,7 @@ class WhatsAppAiDraft
         if (!$plan || ($plan['indicator'] ?? null) === 'human') {
             return ['ok' => false, 'text' => null, 'reason' => 'handoff_policy'];
         }
-        if (!empty($plan['reply'][2]) && empty($plan['preserve_interactive'])) {
+        if (!empty($plan['skip_ai_rewrite']) || (!empty($plan['reply'][2]) && empty($plan['preserve_interactive']))) {
             return ['ok' => false, 'text' => null, 'reason' => 'interactive_template'];
         }
         if ($draft === null || trim($draft) === '') {
