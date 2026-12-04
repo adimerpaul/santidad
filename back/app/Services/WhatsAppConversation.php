@@ -59,7 +59,7 @@ class WhatsAppConversation
             && ($followUp = $this->productPriceOrMapFollowUp($message, $memory)) !== null) {
             return $followUp;
         }
-        unset($memory['pending_price_confirmation']);
+        unset($memory['price_without_branch'], $memory['pending_price_confirmation']);
         if (in_array($text, ['0', 'menu'], true)) {
             return null;
         }
@@ -194,6 +194,7 @@ class WhatsAppConversation
                 $rememberedBranch = (!empty($memory['branch_explicit_for_choices']) && !empty($memory['branch_id']))
                     ? $branches->firstWhere('id', (int) $memory['branch_id'])
                     : null;
+                $memory['pending_all_branches'] = $rememberedBranch === null;
                 $intents = !empty($memory['pending_price']) ? ['disponibilidad', 'precio'] : ['disponibilidad'];
                 if (!empty($memory['pending_promo'])) {
                     $intents[] = 'promociones';
@@ -679,14 +680,14 @@ class WhatsAppConversation
                 $memory['branch_confirmed'] = false;
                 unset($memory['product_id']);
             }
-            $introText = $this->buildProductChoiceText($matches, $allBranches, $priceRequested);
+            $introText = $this->buildProductChoiceText($matches);
             $plan = $this->result($introText, $memory, 'waiting') + [
                 'products' => $memory['product_choices'],
                 'introduce' => false,
                 'preserve_interactive' => true,
                 'skip_ai_rewrite' => true,
             ];
-            $plan['reply'][2] = $this->buildProductChoiceInteractive($matches, $qtyChoice, $allBranches, $priceRequested);
+            $plan['reply'][2] = $this->buildProductChoiceInteractive($matches, $qtyChoice);
             return $plan;
         }
         $product = $matches->first();
@@ -705,7 +706,7 @@ class WhatsAppConversation
             $only = $branchesWithStock->count() === 1 ? $branchesWithStock->first() : null;
             $memory['branch_id'] = $only?->id;
             $memory['branch_confirmed'] = $only !== null;
-            $memory['pending_price_confirmation'] = !$priceRequested && $branchesWithStock->isNotEmpty();
+            $memory['price_without_branch'] = true;
             unset($memory['pending_availability'], $memory['pending_price']);
             $replyText = $this->formatAllBranchesProductText($product, $branchesWithStock, $priceRequested);
 
@@ -713,6 +714,7 @@ class WhatsAppConversation
                 'products' => [$product->id],
                 'introduce' => false,
                 'skip_ai_rewrite' => true,
+                'availability_directory' => true,
                 'product_image' => $this->catalog->imageUrl($product),
                 'product_image_name' => $this->catalog->imageFilename($product),
             ];
@@ -822,9 +824,6 @@ class WhatsAppConversation
             } elseif (isset($lines['precio'])) {
                 $niceLines[] = "• *Precio:* " . str_replace('Precio en sucursal: ', '', $lines['precio']);
             }
-            $niceLines[] = $priceRequested
-                ? '¿Deseas consultar otra sucursal o algún otro producto?'
-                : '¿Te gustaría saber también su precio en esta sucursal o revisar otra?';
             unset($memory['pending_availability'], $memory['pending_price'], $memory['pending_promo']);
             return $this->result(implode("\n", $niceLines), $memory, $indicator) + [
                 'products' => [$product->id],
@@ -1090,26 +1089,14 @@ class WhatsAppConversation
         ));
     }
 
-    public function buildProductChoiceText(Collection $matches, bool $allBranches = false, bool $priceRequested = false): string
+    public function buildProductChoiceText(Collection $matches): string
     {
         $items = $matches->values()->take(10);
         $count = $items->count();
-        $keycaps = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
-        $lines = [];
-        foreach ($items as $i => $item) {
-            $badge = $keycaps[$i] ?? (($i + 1) . '.');
-            $lines[] = "{$badge} *{$item->nombre}*";
-        }
-        $cta = match (true) {
-            $allBranches && $priceRequested => '👇 Toca *Elegir producto* para ver sus sucursales disponibles, dirección, horario y precio:',
-            $allBranches => '👇 Toca *Elegir producto* para ver en qué sucursales está disponible, su dirección y horario:',
-            $priceRequested => '👇 Toca *Elegir producto* para consultar su precio y disponibilidad:',
-            default => '👇 Toca *Elegir producto* aquí abajo para continuar:',
-        };
+        $lines = $items->map(fn (Product $item) => "• *{$item->nombre}*");
 
-        return "¡Con gusto! 😊 Encontré *{$count} presentaciones* disponibles:\n\n"
-            . implode("\n", $lines) . "\n\n"
-            . $cta;
+        return "Encontré *{$count} presentaciones*:\n\n" . $lines->implode("\n")
+            . "\n\nElige una presentación en *Ver disponibilidad* o escribe su nombre.";
     }
 
     public function formatAllBranchesProductText(Product $product, Collection $branchesWithStock, bool $priceRequested = false): string
@@ -1145,11 +1132,7 @@ class WhatsAppConversation
             return implode("\n", $lines);
         })->all();
 
-        $footer = $priceRequested
-            ? '¿Deseas la ubicación en Google Maps de alguna sucursal o consultar otro producto?'
-            : '¿Deseas conocer su precio?';
-
-        return $header . "\n\n" . implode("\n\n", $blocks) . "\n\n" . $footer;
+        return $header . "\n\n" . implode("\n\n", $blocks);
     }
 
     public function productPriceOrMapFollowUp(string $message, array $memory): ?array
@@ -1158,13 +1141,13 @@ class WhatsAppConversation
             return null;
         }
         $text = $this->language->normalize($message);
-        $askingPrice = (bool) preg_match('/\b(precio|cuanto cuesta|cuanto vale|cuanto sale)\b/', $text)
-            || (!empty($memory['pending_price_confirmation']) && preg_match('/^si(?: por favor)?[ .]*$/', $text));
+        $pricePattern = 'precios?|costo|cuanto (?:cuesta|vale|sale|esta|es)|a cuanto';
+        $askingPrice = (bool) preg_match("/\b(?:$pricePattern)\b/", $text);
         $askingMap = (bool) preg_match('/\b(gps|google maps|mapa|ubicacion|direccion)\b/', $text);
         if (!$askingPrice && !$askingMap) {
             return null;
         }
-        if (!$askingMap && !empty($memory['branch_confirmed']) && empty($memory['pending_price_confirmation'])) {
+        if (!$askingMap && !empty($memory['branch_confirmed']) && empty($memory['price_without_branch'])) {
             return null;
         }
 
@@ -1174,7 +1157,7 @@ class WhatsAppConversation
         }
         $branch = $matches->first();
         $remaining = $branch ? $this->directory->withoutBranch($message, $branch) : $text;
-        $remaining = preg_replace('/\b(?:si|y|su|sus|el|la|de|del|por favor|me das|dame|pasa|pasame|quiero|cual es|en|ahi|alli|esa|ese|cuanto cuesta|cuanto vale|cuanto sale|precio|gps|google maps|mapa|ubicacion|direccion)\b/', '', $remaining);
+        $remaining = preg_replace("/\b(?:si|y|su|sus|el|la|de|del|por favor|me das|dame|pasa|pasame|quiero|cual es|en|ahi|alli|esa|ese|$pricePattern|gps|google maps|mapa|ubicacion|direccion)\b/", '', $remaining);
         if (trim($remaining, " .\t\n\r") !== '') {
             return null;
         }
@@ -1206,7 +1189,7 @@ class WhatsAppConversation
         $memory['intents'] = array_keys(array_filter(['precio' => $askingPrice, 'direccion' => $askingMap]));
         $memory['pending'] = $askingMap && !$branch ? 'branch' : null;
         $memory['unknown'] = 0;
-        unset($memory['pending_price'], $memory['pending_price_confirmation'], $memory['pending_availability'], $memory['pending_all_branches']);
+        unset($memory['pending_price'], $memory['pending_price_confirmation'], $memory['price_without_branch'], $memory['pending_availability'], $memory['pending_all_branches']);
         if ($branch) {
             $memory['branch_id'] = $branch->id;
             $memory['branch_confirmed'] = true;
@@ -1214,42 +1197,39 @@ class WhatsAppConversation
         return $this->result(implode("\n", $lines), $memory) + ['introduce' => false, 'skip_ai_rewrite' => true];
     }
 
-    public function buildProductChoiceInteractive(Collection $matches, int $quantity = 1, bool $allBranches = false, bool $priceRequested = false): array
+    public function buildProductChoiceInteractive(Collection $matches, int $quantity = 1): array
     {
         $items = $matches->values()->take(10);
         $activeBranches = $this->directory->active();
-        $smartMeta = $this->buildSmartChoiceMeta($items);
-        $bodyText = mb_substr($this->buildProductChoiceText($items, $allBranches, $priceRequested), 0, 1024);
+        $titles = $this->buildProductChoiceTitles($items);
+        $bodyText = $this->buildProductChoiceText($items);
+        if (mb_strlen($bodyText) > 1024) {
+            $bodyText = 'Elige una presentación para ver su disponibilidad.';
+        }
 
         $rows = [];
         foreach ($items->values()->all() as $idx => $item) {
-            $title = $smartMeta[$idx]['title'];
-            $droppedHint = $smartMeta[$idx]['dropped_hint'];
+            $title = $titles[$idx];
+            $fullName = trim(preg_replace('/\s+/u', ' ', $item->nombre));
             $stockCount = $activeBranches
                 ->filter(fn (Agencia $b) => $this->catalog->availability($item, $b, $quantity) === true)
                 ->count();
 
-            $descParts = [];
-            $descParts[] = match (true) {
+            $description = strcasecmp($title, $fullName) === 0 ? '' : mb_substr($fullName, 0, 72);
+            $stockLabel = match (true) {
                 $stockCount > 1 => "✅ En {$stockCount} sucursales",
                 $stockCount === 1 => '✅ En 1 sucursal',
                 default => 'Consultar stock',
             };
-            $priceBranch = $activeBranches->first(fn (Agencia $b) => $this->catalog->availability($item, $b, $quantity) === true)
-                ?? $activeBranches->first();
-            if ($priceBranch && ($price = $this->catalog->price($item, $priceBranch))) {
-                $descParts[] = "Bs {$price}";
-            }
-            if ($droppedHint !== '') {
-                $descParts[] = $droppedHint;
-            } elseif ($lab = $this->cleanLabSubtitle($item)) {
-                $descParts[] = $lab;
+            $withStock = $description === '' ? $stockLabel : "{$description} · {$stockLabel}";
+            if (mb_strlen($withStock) <= 72) {
+                $description = $withStock;
             }
 
             $rows[] = [
                 'id' => "support:prod:{$item->id}",
                 'title' => $title,
-                'description' => mb_substr(implode(' · ', $descParts), 0, 72),
+                'description' => $description,
             ];
         }
 
@@ -1257,7 +1237,7 @@ class WhatsAppConversation
             'type' => 'list',
             'body' => ['text' => $bodyText],
             'action' => [
-                'button' => 'Elegir producto',
+                'button' => 'Ver disponibilidad',
                 'sections' => [[
                     'title' => 'Opciones disponibles',
                     'rows' => $rows,
@@ -1266,7 +1246,7 @@ class WhatsAppConversation
         ];
     }
 
-    private function buildSmartChoiceMeta(Collection $items): array
+    private function buildProductChoiceTitles(Collection $items): array
     {
         $tokenized = $items->map(fn (Product $p) => preg_split('/\s+/u', $this->normalizeProductChoiceName((string) $p->nombre), -1, PREG_SPLIT_NO_EMPTY))->all();
         $sharedCount = 0;
@@ -1283,15 +1263,13 @@ class WhatsAppConversation
             }
         }
 
-        $meta = [];
+        $titles = [];
         $used = [];
         foreach ($tokenized as $idx => $words) {
             $full = $this->formatChoiceWords($words);
-            $dropped = [];
             if (mb_strlen($full) <= 24) {
                 $title = $full;
             } elseif ($sharedCount >= 2 && count($words) > $sharedCount) {
-                $dropped = array_slice($words, 1, $sharedCount - 1);
                 $reducedWords = array_merge([$words[0]], array_slice($words, $sharedCount));
                 $candidate = $this->formatChoiceWords($reducedWords);
                 $title = mb_strlen($candidate) <= 24 ? $candidate : $this->compactProductTitle(implode(' ', $reducedWords));
@@ -1305,13 +1283,10 @@ class WhatsAppConversation
             }
             $used[$title] = true;
 
-            $meta[$idx] = [
-                'title' => $title,
-                'dropped_hint' => $dropped ? $this->formatChoiceWords($dropped) : '',
-            ];
+            $titles[$idx] = $title;
         }
 
-        return $meta;
+        return $titles;
     }
 
     private function normalizeProductChoiceName(string $rawName): string
@@ -1361,25 +1336,6 @@ class WhatsAppConversation
         }
 
         return implode(' ', $formatted);
-    }
-
-    private function cleanLabSubtitle(Product $item): string
-    {
-        $marca = trim((string) ($item->marca ?? ''));
-        if ($marca === '') {
-            return '';
-        }
-        $shortLab = trim((string) preg_replace('/\b(?:LABORATORIOS?|LABS?\.?|S\.?A\.?|S\.?R\.?L\.?|LTDA\.?|BOLIVIA|CO\.?,?\s*LTD\.?)\b/iu', '', $marca));
-        $shortLab = trim((string) preg_replace('/\s+/u', ' ', $shortLab), " \t\n\r\0\x0B.,-");
-        if ($shortLab === '') {
-            return '';
-        }
-        $firstProdWord = mb_strtolower(explode(' ', trim((string) $item->nombre))[0] ?? '', 'UTF-8');
-        if ($firstProdWord !== '' && mb_strtolower($shortLab, 'UTF-8') === $firstProdWord) {
-            return '';
-        }
-
-        return 'Lab. ' . $this->formatChoiceWords(explode(' ', mb_substr($shortLab, 0, 22)));
     }
 
     private function compactProductTitle(string $rawName): string

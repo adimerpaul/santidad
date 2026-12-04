@@ -24,6 +24,27 @@ class WhatsAppReplyComposer
             $text = "Con gusto.\n\n" . $text;
         }
 
+        if (($interactive['action']['button'] ?? null) === 'Ver disponibilidad' && mb_strlen($text) > 1024) {
+            return [$step, [[$text, null], [$interactive['body']['text'], $interactive], ...$followUps]];
+        }
+
+        if (!empty($plan['availability_directory']) && $interactive === null && mb_strlen($text) > 760) {
+            $parts = [];
+            $current = '';
+            foreach (explode("\n\n", $text) as $block) {
+                $next = $current === '' ? $block : "$current\n\n$block";
+                if ($current !== '' && mb_strlen($next) > 760) {
+                    $parts[] = [$current, null];
+                    $current = $block;
+                } else {
+                    $current = $next;
+                }
+            }
+            $parts[] = [$current, null];
+
+            return [$step, [...$parts, ...$followUps]];
+        }
+
         return [$step, [[$text, $interactive], ...$followUps]];
     }
 

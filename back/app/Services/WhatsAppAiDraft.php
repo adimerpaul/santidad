@@ -92,6 +92,10 @@ class WhatsAppAiDraft
             return ['ok' => false, 'text' => null, 'reason' => 'banned_bot_phrase'];
         }
         if (($grounding['requires_product_mention'] ?? false) && !empty($grounding['product_tokens'])) {
+            if (empty($grounding['price_allowed'])
+                && preg_match('/\b(?:desea[rs]?|quieres?|gustaria|interesa)\b[^.!?\n]*\b(?:precio|costo)\b/', $ascii)) {
+                return ['ok' => false, 'text' => null, 'reason' => 'banned_bot_phrase'];
+            }
             $mentionsProduct = false;
             foreach ($grounding['product_tokens'] as $pt) {
                 if ($pt !== '' && str_contains($ascii, (string) $pt)) {

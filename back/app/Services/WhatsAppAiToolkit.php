@@ -52,6 +52,9 @@ class WhatsAppAiToolkit
         // 1. Normalize tool calls & topics
         $derivedTopics = $this->topicsFromCalls($toolCalls, $topics);
         $operationalTopics = array_values(array_intersect($derivedTopics, WhatsAppIntentDetector::OPERATIONAL));
+        if (!array_intersect($localIntents, ['precio', 'promociones'])) {
+            $operationalTopics = array_values(array_diff($operationalTopics, ['precio']));
+        }
 
         // Hard safety / clinical / handoff check ALWAYS runs first before any AI tool.
         if (array_intersect($localIntents, ['urgencia', 'farmaceutica', 'manipulacion', 'queja', 'humano', 'seguimiento'])) {
@@ -237,7 +240,7 @@ class WhatsAppAiToolkit
     ): array {
         $expired = $case->whatsapp_context_expires_at?->isPast();
         $memory = !$expired ? ($case->whatsapp_context ?? []) : [];
-        unset($memory['pending_price_confirmation']);
+        unset($memory['price_without_branch'], $memory['pending_price_confirmation']);
         $branches = $this->directory->active();
         $now = CarbonImmutable::now(WhatsAppBranchDirectory::ZONE);
 
@@ -247,6 +250,7 @@ class WhatsAppAiToolkit
         $interactive = null;
         $preserveInteractive = false;
         $skipAiRewrite = false;
+        $availabilityDirectory = false;
         $products = [];
         $productImage = null;
         $productImageName = null;
@@ -274,6 +278,7 @@ class WhatsAppAiToolkit
                 if (!empty($res['skip_ai_rewrite'])) {
                     $skipAiRewrite = true;
                 }
+                $availabilityDirectory = $availabilityDirectory || !empty($res['availability_directory']);
                 if (($res['indicator'] ?? 'automatic') === 'waiting') {
                     $indicator = 'waiting';
                 }
@@ -313,6 +318,7 @@ class WhatsAppAiToolkit
                     if (!empty($res['skip_ai_rewrite'])) {
                         $skipAiRewrite = true;
                     }
+                    $availabilityDirectory = $availabilityDirectory || !empty($res['availability_directory']);
                     if (($res['indicator'] ?? 'automatic') === 'waiting') {
                         $indicator = 'waiting';
                     }
@@ -368,6 +374,7 @@ class WhatsAppAiToolkit
             'products' => $products,
             'preserve_interactive' => $preserveInteractive,
             'skip_ai_rewrite' => $skipAiRewrite,
+            'availability_directory' => $availabilityDirectory,
             'product_image' => $productImage,
             'product_image_name' => $productImageName,
             ...($aiPromotions !== null ? ['ai_promotions' => $aiPromotions] : []),
@@ -423,7 +430,7 @@ class WhatsAppAiToolkit
         }
         if ($matches->isEmpty()) {
             $memory['pending'] = 'product';
-            $askedPrice = in_array('precio', $localIntents, true) || !empty($args['incluir_precio']);
+            $askedPrice = in_array('precio', $localIntents, true);
             return [
                 'memory' => $memory,
                 'indicator' => 'waiting',
@@ -440,7 +447,7 @@ class WhatsAppAiToolkit
                 || $this->branchHintInMessage($normalizedRaw, $branch)
                 || (bool) preg_match('/\b(ahi|alli|esa|ese|misma|mismo|sucursal)\b/', $normalizedRaw)
             );
-            $pendingPrice = in_array('precio', $localIntents, true) || !empty($args['incluir_precio']);
+            $pendingPrice = (bool) array_intersect($localIntents, ['precio', 'promociones']);
             $qtyChoice = max(1, (int) ($memory['quantity'] ?? 1));
             $memory['product_choices'] = $matches->pluck('id')->all();
             $memory['pending'] = 'presentation';
@@ -457,8 +464,8 @@ class WhatsAppAiToolkit
             return [
                 'memory' => $memory,
                 'indicator' => 'waiting',
-                'text' => $this->conversation->buildProductChoiceText($matches, $askAllBranches, $pendingPrice),
-                'interactive' => $this->conversation->buildProductChoiceInteractive($matches, $qtyChoice, $askAllBranches, $pendingPrice),
+                'text' => $this->conversation->buildProductChoiceText($matches),
+                'interactive' => $this->conversation->buildProductChoiceInteractive($matches, $qtyChoice),
                 'skip_ai_rewrite' => true,
                 'products' => $memory['product_choices'],
                 'intents' => ['producto'],
@@ -486,13 +493,11 @@ class WhatsAppAiToolkit
             }
         }
 
-        $priceAsked = !empty($args['incluir_precio'])
-            || isset($args['presupuesto_max_bs'])
-            || ($args['alternativa'] ?? '') === 'mas_barato'
-            || in_array('precio', $localIntents, true)
+        $priceAsked = (bool) array_intersect($localIntents, ['precio', 'promociones'])
             || (!empty($memory['pending_price']) && $this->catalog->isReference($normalizedRaw))
             || (in_array('precio', $memory['intents'] ?? [], true)
-                && (bool) preg_match('/^\s*(?:si|ese|esa|eso|correcto|exacto|si ese es el producto|si ese)\b/', $normalizedRaw));
+                && (bool) preg_match('/^(?:si|ese|esa|eso|correcto|exacto)\b/', $normalizedRaw)
+                && (int) $product->id === $previousProductId);
 
         if (isset($memory['budget']) && $branch && $priceAsked) {
             $p = $this->catalog->priceValue($product, $branch);
@@ -518,13 +523,14 @@ class WhatsAppAiToolkit
                 $only = $sortedStock->count() === 1 ? $sortedStock->first() : null;
                 $memory['branch_id'] = $only?->id;
                 $memory['branch_confirmed'] = $only !== null;
-                $memory['pending_price_confirmation'] = !$priceAsked && $sortedStock->isNotEmpty();
+                $memory['price_without_branch'] = true;
                 unset($memory['pending_availability'], $memory['pending_price']);
                 return [
                     'memory' => $memory,
                     'indicator' => 'automatic',
                     'text' => $this->conversation->formatAllBranchesProductText($product, $sortedStock, $priceAsked),
                     'skip_ai_rewrite' => true,
+                    'availability_directory' => true,
                     'products' => [$product->id],
                     'product_image' => $this->catalog->imageUrl($product),
                     'product_image_name' => $this->catalog->imageFilename($product),
@@ -595,8 +601,6 @@ class WhatsAppAiToolkit
         if ($priceAsked) {
             $price = $this->catalog->price($product, $branch);
             $lines[] = $price ? "Su precio en sucursal es de *Bs {$price}*." : 'Nuestro equipo puede confirmarte el precio actualizado.';
-        } elseif ($confirmed === true) {
-            $lines[] = '¿Te gustaría conocer su precio en esta sucursal o consultar otra?';
         }
 
         return [
@@ -983,12 +987,9 @@ class WhatsAppAiToolkit
         if (!empty($plan['products']) || in_array($pending, ['product', 'product_branch', 'presentation'], true)
             || array_intersect(['producto', 'disponibilidad', 'precio'], $intents)
             || collect($toolCalls)->contains(fn ($c) => ($c['name'] ?? '') === 'consultar_productos')) {
-            $priceAsked = in_array('precio', $intents, true)
-                || in_array('promociones', $intents, true)
-                || collect($toolCalls)->contains(function ($c) {
-                    $args = is_array($c['arguments'] ?? null) ? $c['arguments'] : [];
-                    return !empty($args['incluir_precio']) || isset($args['presupuesto_max_bs']) || ($args['alternativa'] ?? '') === 'mas_barato';
-                });
+            $priceAsked = (bool) array_intersect($this->language->detect($message), ['precio', 'promociones'])
+                || !empty($ctx['pending_price'])
+                || in_array('precio', $plan['ai_context']['intents'] ?? [], true);
             $results['consulta_productos'] = $this->structuredProductFacts($ctx, $plan, $message, $priceAsked);
         }
 

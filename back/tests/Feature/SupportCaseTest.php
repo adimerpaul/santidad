@@ -2670,8 +2670,7 @@ class SupportCaseTest extends TestCase
         $this->assertSame('list', $interactive['type'] ?? null);
         $this->assertCount(2, $interactive['action']['sections'][0]['rows']);
 
-        // 5. Even when choosing from a multi-product list ("heliocare") without naming a branch, picking a product
-        //    prompts for branch selection instead of forcing the old branch from ESPASMO DIOXADOL!
+        // Picking a presentation shows availability across branches when none was explicitly requested.
         $case->whatsapp_context = ['product_id' => $oldDrugId, 'branch_id' => 1, 'branch_confirmed' => true];
         $case->save();
         $multiExec = $toolkit->run(
@@ -2687,8 +2686,9 @@ class SupportCaseTest extends TestCase
         $case->save();
 
         $pickedPlan = $conv->plan($case, 'HELIOCARE PIGMENT… 50ML', "support:prod:{$pigmentId}");
-        $this->assertSame('list', $pickedPlan['reply'][2]['type'] ?? null);
-        $this->assertStringContainsString('¿En qué sucursal deseas consultar', $pickedPlan['reply'][0]);
+        $this->assertNull($pickedPlan['reply'][2] ?? null);
+        $this->assertTrue($pickedPlan['availability_directory']);
+        $this->assertStringContainsString('HELIOCARE PIGMENT', $pickedPlan['reply'][0]);
     }
 
     public function test_customer_whatsapp_image_and_video_stream_securely_via_signed_url(): void
@@ -3076,15 +3076,18 @@ class SupportCaseTest extends TestCase
         // Verificar que los botones interactivos tienen títulos completos (<=24 chars, SIN "…") y subtítulos útiles sin repetir todo el nombre
         $conv = app(\App\Services\WhatsAppConversation::class);
         $catalog = app(\App\Services\WhatsAppProductCatalog::class);
-        $menu = $conv->buildProductChoiceInteractive(collect([$catalog->find($id90), $catalog->find($id50)]), 1, true, false);
+        $menu = $conv->buildProductChoiceInteractive(collect([$catalog->find($id90), $catalog->find($id50)]));
+        $this->assertSame('Ver disponibilidad', $menu['action']['button']);
+        $this->assertStringNotContainsString('1️⃣', $menu['body']['text']);
         $rows = $menu['action']['sections'][0]['rows'];
         $this->assertSame('Solaris FPS 30 90g', $rows[0]['title']);
         $this->assertSame('Solaris Gel FPS 30+ 50g', $rows[1]['title']);
+        $this->assertStringContainsString('SOLARIS FACIAL FPS 30 X 90 GR', $rows[0]['description']);
+        $this->assertLessThanOrEqual(72, mb_strlen($rows[0]['description']));
         $this->assertStringNotContainsString('…', $rows[0]['title']);
         $this->assertStringNotContainsString('…', $rows[1]['title']);
         $this->assertStringContainsString('✅ En 2 sucursales', $rows[0]['description']);
-        $this->assertStringContainsString('Bs 68,00', $rows[0]['description']);
-        $this->assertStringNotContainsString('SOLARIS FACIAL FPS 30 X 90 GR', $rows[0]['description']);
+        $this->assertStringNotContainsString('Bs 68,00', $rows[0]['description']);
 
         // Turno 2: al tocar el producto elegido, NO vuelve a preguntar "¿En qué sucursal deseas consultar?",
         // sino que responde directo con las sucursales disponibles + dirección + horario de atención!
@@ -3100,7 +3103,8 @@ class SupportCaseTest extends TestCase
         $this->assertStringContainsString('24 Horas + Feriados', $reply);
         $this->assertStringContainsString('✅ *FARMACIA POTOSI (MERCADO BOLIVAR)*', $reply);
         $this->assertStringContainsString('📍 Dirección: Adolfo Mier Nº 445 entre Tejerina y Tarapaca', $reply);
-        $this->assertStringEndsWith('¿Deseas conocer su precio?', $reply);
+        $this->assertStringNotContainsString('¿Deseas conocer su precio?', $reply);
+        $this->assertStringNotContainsString('Bs ', $reply);
 
         DB::table('agencias')->where('id', 2)->update([
             'nombre' => 'SANTIDAD DIVINA II (PARQUE DE LA UNION)',
@@ -3109,9 +3113,17 @@ class SupportCaseTest extends TestCase
         ]);
         $case->refresh();
         $toolkit = app(\App\Services\WhatsAppAiToolkit::class);
-        $price = $toolkit->run($case, 'Sí, por favor')['plan'];
-        $this->assertStringContainsString('Bs 68,00', $price['reply'][0]);
-        $this->assertNull($price['reply'][2] ?? null);
+        foreach (['Precio', '¿Cuánto cuesta?', '¿Cuánto es?', '¿Cuál es el costo?'] as $question) {
+            $price = $toolkit->run($case, $question)['plan'];
+            $this->assertStringContainsString('Bs 68,00', $price['reply'][0]);
+            $this->assertNull($price['reply'][2] ?? null);
+        }
+        $this->assertStringNotContainsString('Bs ', $toolkit->run($case, 'Sí, por favor')['facts']);
+        $stockOnly = $toolkit->run($case, '¿Hay Solaris Facial FPS 30 X 90 GR en Central?', toolCalls: [
+            ['name' => 'consultar_productos', 'arguments' => ['incluir_precio' => true]],
+        ]);
+        $this->assertStringNotContainsString('Bs ', $stockOnly['facts']);
+        $this->assertNull($stockOnly['tool_results']['consulta_productos']['precio_bs'] ?? null);
         $mixed = $toolkit->run($case, 'Si precio, y GPS de Santidad II', toolCalls: [
             ['name' => 'consultar_productos', 'arguments' => ['incluir_precio' => true]],
         ]);
@@ -3124,5 +3136,23 @@ class SupportCaseTest extends TestCase
         $this->travel(10)->seconds();
         $this->postWhatsAppText('wamid.sol.3', 'Si precio, y GPS de Santidad II', sender: $sender)->assertOk();
         $this->assertStringContainsString('https://maps.google.com/?q=-17.96,-67.11', $this->lastBotText());
+
+        $branches = collect(range(1, 7))->map(fn ($number) => new \App\Models\Agencia([
+            'nombre' => "Farmacia de prueba $number",
+            'direccion' => "Avenida de pruebas Nº $number entre la calle principal y la calle secundaria",
+            'horario' => '08:00 a 22:00',
+            'atencion' => 'Lunes a Domingo',
+        ]));
+        $directory = $conv->formatAllBranchesProductText($catalog->find($id90), $branches);
+        [, $messages] = app(\App\Services\WhatsAppReplyComposer::class)->compose($case, '', null, [
+            'reply' => [$directory, 'conversation'], 'introduce' => false, 'availability_directory' => true,
+        ], 'directo');
+        $this->assertCount(2, $messages);
+        $this->assertSame($directory, implode("\n\n", array_column($messages, 0)));
+        $this->assertStringNotContainsString('¿Deseas conocer su precio?', $messages[1][0]);
+        foreach ($messages as [$text, $interactive]) {
+            $this->assertLessThanOrEqual(760, mb_strlen($text));
+            $this->assertNull($interactive);
+        }
     }
 }
