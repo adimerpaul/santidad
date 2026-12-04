@@ -377,7 +377,8 @@ class WhatsAppAiToolkit
         \Illuminate\Support\Collection $branches,
         array $memory,
     ): array {
-        $askAllBranches = (bool) preg_match('/\b(todas las sucursales|en que sucursal(?:es)?|alguna sucursal)\b/', $normalizedRaw);
+        $askAllBranches = !empty($memory['pending_all_branches'])
+            || $this->conversation->isAllBranchesProductQuery($normalizedRaw);
         $branch = $askAllBranches ? null : $this->resolveProductBranch($cleanMessage, $normalizedRaw, $args, $branches, $memory);
 
         if (isset($args['cantidad']) && is_numeric($args['cantidad']) && (int) $args['cantidad'] >= 1) {
@@ -434,11 +435,14 @@ class WhatsAppAiToolkit
                 || $this->branchHintInMessage($normalizedRaw, $branch)
                 || (bool) preg_match('/\b(ahi|alli|esa|ese|misma|mismo|sucursal)\b/', $normalizedRaw)
             );
+            $pendingPrice = in_array('precio', $localIntents, true) || !empty($args['incluir_precio']);
+            $qtyChoice = max(1, (int) ($memory['quantity'] ?? 1));
             $memory['product_choices'] = $matches->pluck('id')->all();
             $memory['pending'] = 'presentation';
             $memory['pending_availability'] = true;
-            $memory['pending_price'] = in_array('precio', $localIntents, true) || !empty($args['incluir_precio']);
+            $memory['pending_price'] = $pendingPrice;
             $memory['pending_promo'] = in_array('promociones', $localIntents, true);
+            $memory['pending_all_branches'] = $askAllBranches;
             $memory['branch_explicit_for_choices'] = $explicitBranchInMsg;
             if (!$explicitBranchInMsg) {
                 $memory['branch_id'] = null;
@@ -448,8 +452,9 @@ class WhatsAppAiToolkit
             return [
                 'memory' => $memory,
                 'indicator' => 'waiting',
-                'text' => 'Encontré estas opciones disponibles. Elige el producto que buscas:',
-                'interactive' => $this->conversation->buildProductChoiceInteractive($matches),
+                'text' => $this->conversation->buildProductChoiceText($matches, $askAllBranches, $pendingPrice),
+                'interactive' => $this->conversation->buildProductChoiceInteractive($matches, $qtyChoice, $askAllBranches, $pendingPrice),
+                'skip_ai_rewrite' => true,
                 'products' => $memory['product_choices'],
                 'intents' => ['producto'],
             ];
@@ -464,7 +469,7 @@ class WhatsAppAiToolkit
         $memory['product_id'] = $product->id;
         $memory['product_choices'] = [];
         $memory['pending'] = null;
-        unset($memory['branch_explicit_for_choices']);
+        unset($memory['branch_explicit_for_choices'], $memory['pending_all_branches']);
 
         // Re-check branch stickiness now that we know which product was matched
         if ($branch && $this->directory->match($cleanMessage, $branches)->isEmpty() && !$this->branchHintInMessage($normalizedRaw, $branch)) {
@@ -503,18 +508,17 @@ class WhatsAppAiToolkit
             $branchesWithStock = $branches
                 ->filter(fn (Agencia $b) => $this->catalog->availability($product, $b, $quantity) === true)
                 ->values();
-            if ($askAllBranches && !$priceAsked) {
-                $names = $branchesWithStock->map(fn (Agencia $b) => WhatsAppBranchDirectory::proseName($b))->values();
-                $only = $branchesWithStock->count() === 1 ? $branchesWithStock->first() : null;
+            if ($askAllBranches) {
+                $sortedStock = WhatsAppBranchDirectory::sortBranches($branchesWithStock);
+                $only = $sortedStock->count() === 1 ? $sortedStock->first() : null;
                 $memory['branch_id'] = $only?->id;
                 $memory['branch_confirmed'] = $only !== null;
-                $details = $names->isNotEmpty()
-                    ? 'Disponibilidad registrada en ' . $names->implode(', ') . '.'
-                    : 'Por ahora no puedo confirmar disponibilidad en las sucursales.';
+                unset($memory['pending_availability'], $memory['pending_price']);
                 return [
                     'memory' => $memory,
                     'indicator' => 'automatic',
-                    'text' => "*$product->nombre*\n$details",
+                    'text' => $this->conversation->formatAllBranchesProductText($product, $sortedStock, $priceAsked),
+                    'skip_ai_rewrite' => true,
                     'products' => [$product->id],
                     'product_image' => $this->catalog->imageUrl($product),
                     'product_image_name' => $this->catalog->imageFilename($product),

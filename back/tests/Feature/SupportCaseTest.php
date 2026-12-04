@@ -536,7 +536,7 @@ class SupportCaseTest extends TestCase
         $this->postWhatsAppText('wamid.product', '¿Por ahí tienen Umbrela?')->assertOk();
         $this->assertStringContainsString('¿En qué sucursal', $this->lastBotText());
         $this->postWhatsAppText('wamid.product-branches', '¿En qué sucursales tienen Umbrela?')->assertOk();
-        $this->assertStringContainsString('Disponibilidad registrada en Central.', $this->lastBotText());
+        $this->assertStringContainsString('✅ *Central*', $this->lastBotText());
         $this->postWhatsAppText('wamid.branch', 'Central')->assertOk();
         $this->assertStringContainsString('inventario indica disponibilidad', $this->lastBotText());
         $this->postWhatsAppText('wamid.restricted', '¿Tienen Producto restringido en Central?')->assertOk();
@@ -1010,7 +1010,7 @@ class SupportCaseTest extends TestCase
         $route = '/api/support/ai/preview';
         $this->postJson($route, $session + ['question' => '¿Tienen shampoo de prueba?'])->assertOk()->assertSee('Shampoo de prueba');
         $this->postJson($route, $session + ['question' => '¿Cuánto cuesta?'])->assertOk()->assertSee('Shampoo de prueba');
-        $this->postJson($route, $session + ['question' => '¿En qué sucursal?'])->assertOk()->assertSee('Disponibilidad registrada en Central');
+        $this->postJson($route, $session + ['question' => '¿En qué sucursal?'])->assertOk()->assertSee('*Central*', false);
         $this->postJson($route, $session + ['question' => '¿Hasta qué hora atienden ahí?'])->assertOk()
             ->assertSee('Central')->assertSee('08:00 a 20:00')->assertDontSee('Norte');
     }
@@ -3015,5 +3015,90 @@ class SupportCaseTest extends TestCase
         $this->travel(20)->seconds();
         $this->postWhatsAppText('wamid.p127.7', 'Disculpe la dirección', sender: $sender)->assertOk();
         $this->assertSame($botMessagesAfterAgent, $case->messages()->where('author', 'bot')->count());
+    }
+
+    public function test_solaris_facial_disambiguation_titles_are_complete_and_all_branches_followup_lists_addresses_and_hours(): void
+    {
+        config([
+            'services.whatsapp_webhook.bot_enabled' => true,
+            'services.whatsapp_webhook.access_token' => 'test-graph-token',
+            'services.whatsapp_webhook.catalog_price_channel' => 'physical',
+        ]);
+        Http::fake(['https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.out.solaris']]], 200)]);
+
+        if (!Schema::hasColumn('products', 'cantidadSucursal2')) {
+            Schema::table('products', function (Blueprint $table) {
+                $table->integer('cantidadSucursal2')->default(0);
+            });
+        }
+
+        DB::table('agencias')->where('id', 1)->update([
+            'nombre' => 'FCIA SANTIDAD-DIVINA S.R.L. 1',
+            'direccion' => 'Velazco Galvarro Nº 2268 entre Santa Barbara y Arce',
+            'horario' => '24 Horas + Feriados',
+            'atencion' => 'Lunes a Domingo',
+            'status' => 'ACTIVO',
+        ]);
+        DB::table('agencias')->where('id', 2)->update([
+            'nombre' => 'FARMACIA POTOSI (MERCADO BOLIVAR)',
+            'direccion' => 'Adolfo Mier Nº 445 entre Tejerina y Tarapaca',
+            'horario' => '08:00 a 22:00',
+            'atencion' => 'Lunes a Domingo',
+            'status' => 'ACTIVO',
+        ]);
+
+        $id90 = DB::table('products')->insertGetId([
+            'nombre' => 'SOLARIS FACIAL FPS 30 X 90 GR',
+            'marca' => 'SOLARIS',
+            'activo' => 'ACTIVO',
+            'whatsapp_classification' => 'non_regulated',
+            'precio' => 68.00,
+            'cantidadSucursal1' => 5,
+            'cantidadSucursal2' => 3,
+        ]);
+        $id50 = DB::table('products')->insertGetId([
+            'nombre' => 'SOLARIS FACIAL GEL FPS 30+ X 50 G',
+            'marca' => 'SOLARIS',
+            'activo' => 'ACTIVO',
+            'whatsapp_classification' => 'non_regulated',
+            'precio' => 75.00,
+            'cantidadSucursal1' => 4,
+            'cantidadSucursal2' => 0,
+        ]);
+
+        // Turno 1: cliente hace consulta general de sucursales ("En que sucursal hay solaris facial?")
+        $sender = '59179998888';
+        $this->postWhatsAppText('wamid.sol.1', 'En que sucursal hay solaris facial?', sender: $sender)->assertOk();
+
+        $case = SupportCase::latest('id')->firstOrFail();
+        $this->assertTrue((bool) ($case->whatsapp_context['pending_all_branches'] ?? false));
+
+        // Verificar que los botones interactivos tienen títulos completos (<=24 chars, SIN "…") y subtítulos útiles sin repetir todo el nombre
+        $conv = app(\App\Services\WhatsAppConversation::class);
+        $catalog = app(\App\Services\WhatsAppProductCatalog::class);
+        $menu = $conv->buildProductChoiceInteractive(collect([$catalog->find($id90), $catalog->find($id50)]), 1, true, false);
+        $rows = $menu['action']['sections'][0]['rows'];
+        $this->assertSame('Solaris FPS 30 90g', $rows[0]['title']);
+        $this->assertSame('Solaris Gel FPS 30+ 50g', $rows[1]['title']);
+        $this->assertStringNotContainsString('…', $rows[0]['title']);
+        $this->assertStringNotContainsString('…', $rows[1]['title']);
+        $this->assertStringContainsString('✅ En 2 sucursales', $rows[0]['description']);
+        $this->assertStringContainsString('Bs 68,00', $rows[0]['description']);
+        $this->assertStringNotContainsString('SOLARIS FACIAL FPS 30 X 90 GR', $rows[0]['description']);
+
+        // Turno 2: al tocar el producto elegido, NO vuelve a preguntar "¿En qué sucursal deseas consultar?",
+        // sino que responde directo con las sucursales disponibles + dirección + horario de atención!
+        $this->travel(10)->seconds();
+        $this->postWhatsAppText('wamid.sol.2', $rows[0]['title'], choice: "support:prod:{$id90}", sender: $sender)->assertOk();
+
+        $reply = $this->lastBotText();
+        $this->assertStringNotContainsString('¿En qué sucursal deseas consultar', $reply);
+        $this->assertStringContainsString('*SOLARIS FACIAL FPS 30 X 90 GR*', $reply);
+        $this->assertStringContainsString('✅ *SANTIDAD-DIVINA S.R.L. 1*', $reply);
+        $this->assertStringContainsString('📍 Dirección: Velazco Galvarro Nº 2268 entre Santa Barbara y Arce', $reply);
+        $this->assertStringContainsString('🕒 Horario:', $reply);
+        $this->assertStringContainsString('24 Horas + Feriados', $reply);
+        $this->assertStringContainsString('✅ *FARMACIA POTOSI (MERCADO BOLIVAR)*', $reply);
+        $this->assertStringContainsString('📍 Dirección: Adolfo Mier Nº 445 entre Tejerina y Tarapaca', $reply);
     }
 }
