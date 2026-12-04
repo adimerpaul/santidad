@@ -2452,10 +2452,12 @@ class SupportCaseTest extends TestCase
         $this->assertTrue($espasmoMatches->contains('id', $compId));
         $this->assertFalse($espasmoMatches->contains('nombre', 'DEGRALER PLUS X COMPRIMIDOS'));
 
-        // 3. Interactive choice buttons distinguish COMPRIMIDO vs AMPOLLA within 24 chars
+        // 3. Each row shows stock in its title and identifies the presentation below.
         $interactive = $conv->buildProductChoiceInteractive(collect([$catalog->find($compId), $catalog->find($ampId)]));
-        $titles = array_column($interactive['action']['sections'][0]['rows'], 'title');
-        $this->assertNotSame($titles[0], $titles[1]);
+        $options = $interactive['action']['sections'][0]['rows'];
+        $titles = array_column($options, 'title');
+        $this->assertStringContainsString('COMPRIMIDO', $options[0]['description']);
+        $this->assertStringContainsString('AMPOLLA', $options[1]['description']);
         $this->assertLessThanOrEqual(24, mb_strlen($titles[0]));
         $this->assertLessThanOrEqual(24, mb_strlen($titles[1]));
 
@@ -3079,15 +3081,16 @@ class SupportCaseTest extends TestCase
         $menu = $conv->buildProductChoiceInteractive(collect([$catalog->find($id90), $catalog->find($id50)]));
         $this->assertSame('Ver disponibilidad', $menu['action']['button']);
         $this->assertStringNotContainsString('1️⃣', $menu['body']['text']);
+        $this->assertStringNotContainsString('SOLARIS', $menu['body']['text']);
+        $this->assertStringContainsString('Toca *Ver disponibilidad*', $menu['body']['text']);
         $rows = $menu['action']['sections'][0]['rows'];
-        $this->assertSame('Solaris FPS 30 90g', $rows[0]['title']);
-        $this->assertSame('Solaris Gel FPS 30+ 50g', $rows[1]['title']);
+        $this->assertSame('✅ En 2 sucursales', $rows[0]['title']);
+        $this->assertSame('✅ En 1 sucursal', $rows[1]['title']);
         $this->assertStringContainsString('SOLARIS FACIAL FPS 30 X 90 GR', $rows[0]['description']);
         $this->assertLessThanOrEqual(72, mb_strlen($rows[0]['description']));
         $this->assertStringNotContainsString('…', $rows[0]['title']);
         $this->assertStringNotContainsString('…', $rows[1]['title']);
-        $this->assertStringContainsString('✅ En 2 sucursales', $rows[0]['description']);
-        $this->assertStringNotContainsString('Bs 68,00', $rows[0]['description']);
+        $this->assertSame('SOLARIS FACIAL FPS 30 X 90 GR · Bs 68,00', $rows[0]['description']);
 
         // Turno 2: al tocar el producto elegido, NO vuelve a preguntar "¿En qué sucursal deseas consultar?",
         // sino que responde directo con las sucursales disponibles + dirección + horario de atención!
@@ -3096,13 +3099,13 @@ class SupportCaseTest extends TestCase
 
         $reply = $this->lastBotText();
         $this->assertStringNotContainsString('¿En qué sucursal deseas consultar', $reply);
-        $this->assertStringContainsString('*SOLARIS FACIAL FPS 30 X 90 GR*', $reply);
+        $this->assertStringStartsWith("✅ *Disponible en 2 sucursales*\nSOLARIS FACIAL FPS 30 X 90 GR", $reply);
         $this->assertStringContainsString('✅ *SANTIDAD-DIVINA S.R.L. 1*', $reply);
-        $this->assertStringContainsString('📍 Dirección: Velazco Galvarro Nº 2268 entre Santa Barbara y Arce', $reply);
-        $this->assertStringContainsString('🕒 Horario:', $reply);
-        $this->assertStringContainsString('24 Horas + Feriados', $reply);
+        $this->assertStringContainsString("📍 Velazco Galvarro Nº 2268 entre Santa Barbara y Arce\n🕒 Lunes a Domingo · 24 Horas + Feriados", $reply);
         $this->assertStringContainsString('✅ *FARMACIA POTOSI (MERCADO BOLIVAR)*', $reply);
-        $this->assertStringContainsString('📍 Dirección: Adolfo Mier Nº 445 entre Tejerina y Tarapaca', $reply);
+        $this->assertStringContainsString('📍 Adolfo Mier Nº 445 entre Tejerina y Tarapaca', $reply);
+        $this->assertStringNotContainsString('Dirección:', $reply);
+        $this->assertStringNotContainsString('Horario:', $reply);
         $this->assertStringNotContainsString('¿Deseas conocer su precio?', $reply);
         $this->assertStringNotContainsString('Bs ', $reply);
 

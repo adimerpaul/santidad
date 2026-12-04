@@ -1091,12 +1091,8 @@ class WhatsAppConversation
 
     public function buildProductChoiceText(Collection $matches): string
     {
-        $items = $matches->values()->take(10);
-        $count = $items->count();
-        $lines = $items->map(fn (Product $item) => "• *{$item->nombre}*");
-
-        return "Encontré *{$count} presentaciones*:\n\n" . $lines->implode("\n")
-            . "\n\nElige una presentación en *Ver disponibilidad* o escribe su nombre.";
+        $count = min(10, $matches->count());
+        return "Encontré *{$count} presentaciones*.\n\n👇 Toca *Ver disponibilidad* y elige una presentación. También puedes escribir su nombre.";
     }
 
     public function formatAllBranchesProductText(Product $product, Collection $branchesWithStock, bool $priceRequested = false): string
@@ -1107,9 +1103,8 @@ class WhatsAppConversation
         }
 
         $count = $sorted->count();
-        $header = $count === 1
-            ? "¡Con gusto! 😊 *{$product->nombre}* está disponible en:"
-            : "¡Con gusto! 😊 Contamos con disponibilidad de *{$product->nombre}* en estas *{$count} sucursales*:";
+        $header = $count === 1 ? '✅ *Disponible en 1 sucursal*' : "✅ *Disponible en {$count} sucursales*";
+        $header .= "\n{$product->nombre}";
 
         if ($priceRequested) {
             $price = $this->catalog->pricingDetails($product)['precio_final_bs'] ?? null;
@@ -1124,10 +1119,10 @@ class WhatsAppConversation
             $sched = $this->directory->briefSchedule($b);
             $lines = ["✅ *{$name}*"];
             if ($addr !== '') {
-                $lines[] = "📍 Dirección: {$addr}";
+                $lines[] = "📍 {$addr}";
             }
             if ($sched !== null && $sched !== '') {
-                $lines[] = "🕒 Horario: {$sched}";
+                $lines[] = "🕒 {$sched}";
             }
             return implode("\n", $lines);
         })->all();
@@ -1201,30 +1196,23 @@ class WhatsAppConversation
     {
         $items = $matches->values()->take(10);
         $activeBranches = $this->directory->active();
-        $titles = $this->buildProductChoiceTitles($items);
         $bodyText = $this->buildProductChoiceText($items);
-        if (mb_strlen($bodyText) > 1024) {
-            $bodyText = 'Elige una presentación para ver su disponibilidad.';
-        }
 
         $rows = [];
-        foreach ($items->values()->all() as $idx => $item) {
-            $title = $titles[$idx];
+        foreach ($items as $item) {
             $fullName = trim(preg_replace('/\s+/u', ' ', $item->nombre));
             $stockCount = $activeBranches
                 ->filter(fn (Agencia $b) => $this->catalog->availability($item, $b, $quantity) === true)
                 ->count();
 
-            $description = strcasecmp($title, $fullName) === 0 ? '' : mb_substr($fullName, 0, 72);
-            $stockLabel = match (true) {
+            $title = match (true) {
                 $stockCount > 1 => "✅ En {$stockCount} sucursales",
                 $stockCount === 1 => '✅ En 1 sucursal',
                 default => 'Consultar stock',
             };
-            $withStock = $description === '' ? $stockLabel : "{$description} · {$stockLabel}";
-            if (mb_strlen($withStock) <= 72) {
-                $description = $withStock;
-            }
+            $price = $this->catalog->pricingDetails($item)['precio_final_bs'] ?? null;
+            $withPrice = $price ? "{$fullName} · Bs {$price}" : $fullName;
+            $description = mb_strlen($withPrice) <= 72 ? $withPrice : mb_substr($fullName, 0, 72);
 
             $rows[] = [
                 'id' => "support:prod:{$item->id}",
@@ -1244,117 +1232,6 @@ class WhatsAppConversation
                 ]],
             ],
         ];
-    }
-
-    private function buildProductChoiceTitles(Collection $items): array
-    {
-        $tokenized = $items->map(fn (Product $p) => preg_split('/\s+/u', $this->normalizeProductChoiceName((string) $p->nombre), -1, PREG_SPLIT_NO_EMPTY))->all();
-        $sharedCount = 0;
-        if (count($tokenized) >= 2) {
-            $firstWords = $tokenized[0];
-            $maxShared = max(0, min(array_map(fn ($w) => count($w) - 1, $tokenized)));
-            for ($i = 0; $i < $maxShared; $i++) {
-                $candidate = mb_strtoupper($firstWords[$i], 'UTF-8');
-                $allSame = collect($tokenized)->every(fn ($w) => mb_strtoupper($w[$i] ?? '', 'UTF-8') === $candidate);
-                if (!$allSame) {
-                    break;
-                }
-                $sharedCount++;
-            }
-        }
-
-        $titles = [];
-        $used = [];
-        foreach ($tokenized as $idx => $words) {
-            $full = $this->formatChoiceWords($words);
-            if (mb_strlen($full) <= 24) {
-                $title = $full;
-            } elseif ($sharedCount >= 2 && count($words) > $sharedCount) {
-                $reducedWords = array_merge([$words[0]], array_slice($words, $sharedCount));
-                $candidate = $this->formatChoiceWords($reducedWords);
-                $title = mb_strlen($candidate) <= 24 ? $candidate : $this->compactProductTitle(implode(' ', $reducedWords));
-            } else {
-                $title = $this->compactProductTitle(implode(' ', $words));
-            }
-
-            if (isset($used[$title])) {
-                $suffix = ' #' . ($idx + 1);
-                $title = mb_substr($title, 0, 24 - mb_strlen($suffix)) . $suffix;
-            }
-            $used[$title] = true;
-
-            $titles[$idx] = $title;
-        }
-
-        return $titles;
-    }
-
-    private function normalizeProductChoiceName(string $rawName): string
-    {
-        $clean = trim((string) preg_replace('/\s+/u', ' ', $rawName));
-        $clean = preg_replace([
-            '/\bX\s+(?=\d|[A-ZÁÉÍÓÚÑ])/iu',
-            '/\b(\d+)\s*GR\b/iu',
-            '/\b(\d+)\s*G\b/iu',
-            '/\b(\d+)\s*ML\b/iu',
-            '/\b(\d+)\s*MG\b/iu',
-            '/\bCOMPRIMIDOS?\b/iu',
-            '/\bCAPSULAS?\b/iu',
-            '/\bAMPOLLAS?\b/iu',
-            '/\bTABLETAS?\b/iu',
-            '/\bSUSPENSION\b/iu',
-            '/\bJARABES?\b/iu',
-            '/\bSOBRES?\b/iu',
-            '/\bGOTAS?\b/iu',
-            '/\bUNIDADES?\b/iu',
-            '/\s+/u',
-        ], [
-            '', '$1g', '$1g', '$1ml', '$1mg',
-            'Comp.', 'Cáps.', 'Amp.', 'Tab.', 'Susp.', 'Jbe.', 'Sob.', 'Gts.', 'Und.', ' ',
-        ], $clean);
-
-        return trim((string) $clean, " \t\n\r\0\x0B.");
-    }
-
-    private function formatChoiceWords(array $words): string
-    {
-        $keepUpper = ['FPS', 'SPF', 'UI', 'MG', 'ML', 'KG', 'UV', 'UVA', 'UVB', 'II', 'III', 'IV', 'PLUS', 'FORTE', 'MAX', 'PRO'];
-        $small = ['de', 'del', 'la', 'el', 'y', 'en', 'con', 'para'];
-        $formatted = [];
-        foreach ($words as $i => $word) {
-            $upper = mb_strtoupper($word, 'UTF-8');
-            $lower = mb_strtolower($word, 'UTF-8');
-            if (in_array($upper, $keepUpper, true) && !in_array($upper, ['PLUS', 'FORTE', 'MAX', 'PRO'], true)) {
-                $formatted[] = $upper;
-            } elseif (preg_match('/^\d+[a-z%+.]*$/iu', $word)) {
-                $formatted[] = $lower === strtoupper($word) ? $word : $lower;
-            } elseif ($i > 0 && in_array($lower, $small, true)) {
-                $formatted[] = $lower;
-            } else {
-                $formatted[] = mb_strtoupper(mb_substr($lower, 0, 1, 'UTF-8'), 'UTF-8') . mb_substr($lower, 1, null, 'UTF-8');
-            }
-        }
-
-        return implode(' ', $formatted);
-    }
-
-    private function compactProductTitle(string $rawName): string
-    {
-        $normalized = $this->normalizeProductChoiceName($rawName);
-        $formatted = $this->formatChoiceWords(preg_split('/\s+/u', $normalized, -1, PREG_SPLIT_NO_EMPTY));
-        if (mb_strlen($formatted) <= 24) {
-            return $formatted;
-        }
-
-        if (preg_match('/^(.+?)\s+(\S{2,7})$/u', $formatted, $m)) {
-            $tail = $m[2];
-            $maxHead = 22 - mb_strlen($tail);
-            if ($maxHead >= 8) {
-                return rtrim(mb_substr($m[1], 0, $maxHead), ' .·-') . '… ' . $tail;
-            }
-        }
-
-        return mb_substr($formatted, 0, 24);
     }
 
     public function buildProductBranchInteractive(Product $product, Collection $branchesWithStock, bool $priceRequested): ?array
