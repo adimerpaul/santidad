@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use Illuminate\Http\UploadedFile;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 
@@ -21,8 +22,6 @@ class WhatsAppTestReplies
 
     public function send(string $recipient, string $text, ?array $interactive = null, ?string $imageUrl = null): array
     {
-        $version = config('services.whatsapp_webhook.graph_version');
-        $url = 'https://graph.facebook.com/' . $version . '/' . $this->phoneId() . '/messages';
         $validHttpsImage = is_string($imageUrl) && str_starts_with($imageUrl, 'https://') && filter_var($imageUrl, FILTER_VALIDATE_URL);
 
         if ($interactive !== null) {
@@ -36,9 +35,52 @@ class WhatsAppTestReplies
             $message = ['type' => 'text', 'text' => ['body' => $text]];
         }
 
+        return $this->postMessage($recipient, $message);
+    }
+
+    public function sendUploadedImage(string $recipient, string $caption, UploadedFile $image, string $mime): array
+    {
+        $stream = fopen($image->getPathname(), 'rb');
+        if ($stream === false) {
+            return ['failed', null, ['stage' => 'upload'], null];
+        }
+        $filename = $mime === 'image/png' ? 'imagen.png' : 'imagen.jpg';
+        try {
+            $upload = Http::withToken(config('services.whatsapp_webhook.access_token'))
+                ->withoutRedirecting()->connectTimeout(3)->timeout(20)
+                ->attach('file', $stream, $filename, ['Content-Type' => $mime])
+                ->post($this->phoneEndpoint('media'), ['messaging_product' => 'whatsapp', 'type' => $mime]);
+        } catch (ConnectionException) {
+            return ['failed', null, ['stage' => 'upload'], null];
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        }
+
+        $id = $upload->json('id');
+        if (!$upload->successful() || !is_string($id) || !preg_match('/\A[a-zA-Z0-9_-]{4,128}\z/', $id)) {
+            return ['failed', null, ['stage' => 'upload', 'http_status' => $upload->status(),
+                'code' => filter_var($upload->json('error.code'), FILTER_VALIDATE_INT) ?: null], null];
+        }
+
+        $media = ['id' => $id];
+        if ($caption !== '') {
+            $media['caption'] = $caption;
+        }
+        return [...$this->postMessage($recipient, ['type' => 'image', 'image' => $media]), $id];
+    }
+
+    private function phoneEndpoint(string $resource): string
+    {
+        return 'https://graph.facebook.com/' . config('services.whatsapp_webhook.graph_version') . '/' . $this->phoneId() . '/' . $resource;
+    }
+
+    private function postMessage(string $recipient, array $message): array
+    {
         try {
             $response = Http::withToken(config('services.whatsapp_webhook.access_token'))
-                ->withoutRedirecting()->connectTimeout(3)->timeout(8)->post($url, [
+                ->withoutRedirecting()->connectTimeout(3)->timeout(8)->post($this->phoneEndpoint('messages'), [
                     'messaging_product' => 'whatsapp',
                     'recipient_type' => 'individual',
                     'to' => $recipient,

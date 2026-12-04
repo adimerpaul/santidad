@@ -105,6 +105,13 @@ async function main () {
         return route.fulfill({ status: 204 })
       }
       if (pathname.endsWith('/cases/1/whatsapp-replies') && method === 'POST') {
+        if ((request.headers()['content-type'] || '').startsWith('multipart/form-data')) {
+          assert.match(request.postData(), /name="image"; filename="adjunto\.png"/)
+          assert.match(request.postData(), /Texto de la foto/)
+          const reply = { id: 41, author: 'agent', author_initials: 'AR', text: 'Texto de la foto', whatsapp_state: 'accepted', at: new Date().toISOString() }
+          supportCase.messages.push(reply)
+          return route.fulfill({ status: 201, json: reply })
+        }
         const body = request.postDataJSON()
         assert.equal(body.text, 'Respuesta desde Santidad')
         assert.match(body.request_id, /^[\da-f-]{36}$/)
@@ -207,6 +214,7 @@ async function main () {
     await page.evaluate(() => window.fixtureSocket.connect())
     await page.locator('.message-bubble').filter({ hasText: 'Mensaje al reconectar' }).waitFor()
     supportCase.source = 'whatsapp'
+    supportCase.customer_phone = '+59170000000'
     supportCase.order = null
     supportCase.bot_indicator = 'human'
     supportCase.bot_handoff_reason = 'Solicitó atención humana'
@@ -219,6 +227,23 @@ async function main () {
     await page.getByRole('button', { name: 'Enviar por WhatsApp', exact: true }).click()
     await page.locator('.message-bubble').filter({ hasText: 'Respuesta desde Santidad' }).getByText(/Aceptado por WhatsApp/).waitFor()
     assert.equal(await page.locator('.message-row.outgoing .agent-avatar').textContent(), 'AR')
+    await page.getByText('+59170000000', { exact: true }).waitFor()
+    const imageBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1CkAAAAASUVORK5CYII=', 'base64')
+    const picker = page.waitForEvent('filechooser')
+    await page.getByRole('button', { name: 'Adjuntar imagen' }).click()
+    await (await picker).setFiles({ name: 'carpeta.png', mimeType: 'image/png', buffer: imageBytes })
+    await page.getByRole('img', { name: 'Vista previa de la imagen' }).waitFor()
+    await page.getByRole('button', { name: 'Quitar imagen' }).click()
+    await page.getByRole('textbox', { name: 'Escribir respuesta', exact: true }).evaluate((input, bytes) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.items.add(new File([new Uint8Array(bytes)], 'adjunto.png', { type: 'image/png' }))
+      input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+    }, [...imageBytes])
+    await page.getByRole('img', { name: 'Vista previa de la imagen' }).waitFor()
+    await page.getByRole('textbox', { name: 'Escribir respuesta', exact: true }).fill('Texto de la foto')
+    await page.getByRole('button', { name: 'Enviar por WhatsApp', exact: true }).click()
+    await page.locator('.message-bubble').filter({ hasText: 'Texto de la foto' }).getByText(/Aceptado por WhatsApp/).waitFor()
+    await page.getByRole('img', { name: 'Vista previa de la imagen' }).waitFor({ state: 'hidden' })
     supportCase.messages.push({ id: 5, author: 'whatsapp_app', text: 'Respuesta desde el celular', at: new Date().toISOString() })
     await page.evaluate(() => window.fixtureSocket.emit('support_messages', [1]))
     await page.locator('.message-row.outgoing').filter({ hasText: 'Respuesta desde el celular' })

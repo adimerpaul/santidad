@@ -215,6 +215,11 @@
                 <q-tooltip v-if="selected.branch_address">📍 {{ selected.branch_address }}</q-tooltip>
               </span>
             </div>
+            <div v-if="selected.customer_phone" class="customer-phone">
+              <q-icon name="phone" size="14px" />
+              <span>{{ selected.customer_phone }}</span>
+              <q-btn flat round dense size="sm" icon="content_copy" aria-label="Copiar número del cliente" @click="copyCustomerPhone" />
+            </div>
           </div>
 
           <div class="chat-actions">
@@ -473,7 +478,7 @@
                     <template v-else>{{ part }}</template>
                   </template>
                 </p>
-                <p v-else>{{ message.text }}</p>
+                <p v-else-if="message.text">{{ message.text }}</p>
                 <details v-if="interactiveOptions(message.interactive).length" class="bubble-interactive" open>
                   <summary class="interactive-summary">
                     <q-icon name="list_alt" size="15px" />
@@ -495,7 +500,7 @@
           </template>
         </div>
 
-        <div class="composer" :class="{ 'composer-note': composeKind === 'note' }">
+        <div class="composer" :class="{ 'composer-note': composeKind === 'note' }" @paste="pasteImage">
           <div class="composer-bar">
             <div class="composer-modes">
               <q-btn-toggle
@@ -537,7 +542,20 @@
             </q-btn>
           </div>
 
+          <div v-if="sendsWhatsApp && attachment" class="attachment-preview">
+            <img :src="attachment.url" alt="Vista previa de la imagen">
+            <span>{{ attachment.file.name || 'Imagen pegada' }}</span>
+            <q-btn flat round dense icon="close" aria-label="Quitar imagen" :disable="busy" @click="clearAttachment" />
+          </div>
           <div class="composer-input-row">
+            <input v-if="sendsWhatsApp" ref="imagePicker" type="file" accept="image/jpeg,image/png" hidden @change="chooseImage">
+            <q-btn
+              v-if="sendsWhatsApp"
+              flat round dense color="teal-8" icon="attach_file" aria-label="Adjuntar imagen"
+              :disable="!canCompose" @click="imagePicker?.click()"
+            >
+              <q-tooltip>Adjuntar imagen (JPG o PNG)</q-tooltip>
+            </q-btn>
             <q-input
               ref="composerInput"
               v-model="draft"
@@ -545,7 +563,7 @@
               dense
               autogrow
               class="composer-field"
-              :maxlength="2000"
+              :maxlength="sendsWhatsApp && attachment ? 1024 : 2000"
               :disable="!canCompose"
               :placeholder="placeholder"
               :aria-label="composeKind === 'note' ? 'Escribir nota interna' : 'Escribir respuesta'"
@@ -559,7 +577,7 @@
               class="send-btn"
               :icon="composeKind === 'note' ? 'sticky_note_2' : (sendsWhatsApp || demo ? 'send' : 'save')"
               :label="composeKind === 'note' ? 'Añadir nota' : (sendsWhatsApp ? 'Enviar por WhatsApp' : (demo ? 'Simular respuesta' : 'Guardar respuesta'))"
-              :disable="!canCompose || !draft.trim()"
+              :disable="!canCompose || (!draft.trim() && !(sendsWhatsApp && attachment))"
               @click="submit"
             />
           </div>
@@ -709,7 +727,7 @@
 </template>
 
 <script setup>
-import { computed, getCurrentInstance, inject, nextTick, ref, watch } from 'vue'
+import { computed, getCurrentInstance, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { useCounterStore } from 'stores/example-store'
@@ -767,6 +785,8 @@ let detailRequest = 0
 let scopeVersion = 0
 const drafts = ref({})
 const replyAttempts = new Map()
+const imagePicker = ref(null)
+const attachment = ref(null)
 const composeKind = ref('reply')
 const detailsOpen = ref(false)
 const messageList = ref(null)
@@ -1317,20 +1337,34 @@ function insertReply (text) {
 }
 
 function submit () {
-  if (!canCompose.value || !draft.value.trim()) return
+  const file = sendsWhatsApp.value ? attachment.value?.file : null
+  if (!canCompose.value || (!draft.value.trim() && !file)) return
   const id = selectedId.value
   const key = draftKey.value
   const author = composeKind.value === 'note' ? 'note' : 'agent'
   const text = draft.value.trim().slice(0, 2000)
   if (sendsWhatsApp.value) {
+    if (file && [...text].length > 1024) {
+      error.value = 'El texto de una imagen admite hasta 1024 caracteres.'
+      return
+    }
     const previous = replyAttempts.get(key)
-    const requestId = previous?.text === text ? previous.id : globalThis.crypto.randomUUID()
-    replyAttempts.set(key, { text, id: requestId })
-    runAction(() => api.post(`support/cases/${id}/whatsapp-replies`, { text, request_id: requestId }), message => {
+    const requestId = previous?.text === text && previous.file === file ? previous.id : globalThis.crypto.randomUUID()
+    replyAttempts.set(key, { text, file, id: requestId })
+    const payload = { text, request_id: requestId }
+    let body = payload
+    if (file) {
+      body = new FormData()
+      body.append('text', text)
+      body.append('request_id', requestId)
+      body.append('image', file)
+    }
+    runAction(() => api.post(`support/cases/${id}/whatsapp-replies`, body), message => {
       replyAttempts.delete(key)
       if (message.whatsapp_error) error.value = message.whatsapp_error
       if (message.whatsapp_state !== 'failed') delete drafts.value[key]
       if (selectedId.value !== id || !detail.value) return
+      if (file && message.whatsapp_state !== 'failed' && attachment.value?.file === file) clearAttachment()
       const index = detail.value.messages.findIndex(item => item.id === message.id)
       if (index === -1) detail.value.messages.push(message)
       else detail.value.messages[index] = message
@@ -1350,6 +1384,47 @@ function submit () {
   append(selected.value, author, text)
   draft.value = ''
 }
+
+async function copyCustomerPhone () {
+  try {
+    await copyToClipboard(selected.value.customer_phone)
+    $q.notify({ type: 'positive', message: 'Número copiado.' })
+  } catch {
+    $q.notify({ type: 'warning', message: 'No se pudo copiar el número.' })
+  }
+}
+
+function clearAttachment () {
+  if (attachment.value) URL.revokeObjectURL(attachment.value.url)
+  attachment.value = null
+}
+
+function attachImage (file) {
+  if (!sendsWhatsApp.value || !canCompose.value || !file) return
+  if (!['image/jpeg', 'image/png'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+    error.value = 'Adjunta una imagen JPG o PNG de hasta 5 MB.'
+    return
+  }
+  clearAttachment()
+  attachment.value = { file, url: URL.createObjectURL(file) }
+  error.value = ''
+}
+
+function chooseImage (event) {
+  attachImage(event.target.files?.[0])
+  event.target.value = ''
+}
+
+function pasteImage (event) {
+  if (!sendsWhatsApp.value || !canCompose.value) return
+  const file = Array.from(event.clipboardData?.files || []).find(item => item.type.startsWith('image/'))
+  if (!file) return
+  event.preventDefault()
+  attachImage(file)
+}
+
+watch(selectedId, clearAttachment, { flush: 'sync' })
+onBeforeUnmount(clearAttachment)
 
 watch([selectedId, () => lastMessage({ messages: selected.value?.messages })?.id], async () => {
   await nextTick()
@@ -1813,6 +1888,7 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
   flex-shrink: 0;
 }
 .chat-person { flex: 1; min-width: 0; }
+.customer-phone { display: flex; align-items: center; gap: 5px; color: #42626d; font-size: .8rem; }
 .person-top {
   display: flex;
   align-items: center;
@@ -2126,6 +2202,18 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 }
 .composer-channel { font-size: 11.5px; color: #64748b; }
 
+.attachment-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  border: 1px solid #d8e5e6;
+  border-radius: 8px;
+  color: #42626d;
+}
+.attachment-preview img { width: 56px; height: 48px; object-fit: cover; border-radius: 5px; }
+.attachment-preview span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-input-row {
   display: flex;
   align-items: flex-end;

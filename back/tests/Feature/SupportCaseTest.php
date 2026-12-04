@@ -244,7 +244,9 @@ class SupportCaseTest extends TestCase
         $this->postJson($route, array_replace($payload, ['text' => 'Otro texto']))->assertConflict();
         $this->assertDatabaseHas('support_messages', ['id' => $messageId, 'whatsapp_message_id' => 'wamid.outgoing']);
         $this->assertNotSame('59170000000', DB::table('support_cases')->where('id', $id)->value('whatsapp_recipient'));
-        $this->getJson("/api/support/cases/$id")->assertJsonMissingPath('whatsapp_recipient');
+        $this->getJson("/api/support/cases/$id")->assertJsonMissingPath('whatsapp_recipient')
+            ->assertJsonPath('customer_phone', '+59170000000');
+        $this->getJson('/api/support/cases')->assertJsonMissingPath('data.0.customer_phone');
         $this->travel(24)->hours();
         $this->postJson($route, ['text' => 'Fuera de plazo', 'request_id' => (string) Str::uuid()])->assertUnprocessable();
 
@@ -253,6 +255,45 @@ class SupportCaseTest extends TestCase
             && $request->hasHeader('Authorization', 'Bearer test-graph-token')
             && $request['to'] === '59170000000'
             && $request['text']['body'] === $payload['text']);
+    }
+
+    public function test_whatsapp_manual_image_upload_sends_once_and_returns_the_saved_image(): void
+    {
+        config(['services.whatsapp_webhook.access_token' => 'test-graph-token']);
+        if (!Schema::hasColumn('support_messages', 'payload')) {
+            Schema::table('support_messages', fn (Blueprint $table) => $table->json('payload')->nullable());
+        }
+        $graph = 'https://graph.facebook.com/v25.0/123456789';
+        Http::fake([
+            "$graph/media" => function ($request) {
+                $this->assertTrue($request->isMultipart());
+                $this->assertStringContainsString('filename="imagen.png"', $request->body());
+                return Http::response(['id' => '12345678901234']);
+            },
+            "$graph/messages" => Http::response(['messages' => [['id' => 'wamid.image-reply']]]),
+        ]);
+        $this->postWhatsAppText('wamid.image-inbound', 'Hola')->assertOk();
+        $id = DB::table('support_cases')->value('id');
+        $route = "/api/support/cases/$id/whatsapp-replies";
+        $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1CkAAAAASUVORK5CYII=');
+        $image = fn () => \Illuminate\Http\UploadedFile::fake()->createWithContent('foto.png', $png);
+        $key = (string) Str::uuid();
+        $this->authenticate(2);
+        $this->post($route, ['request_id' => $key, 'image' => $image()], ['Accept' => 'application/json'])->assertNotFound();
+        $this->authenticate(1);
+        $this->post($route, ['request_id' => $key, 'image' => $image()], ['Accept' => 'application/json'])->assertCreated()
+            ->assertJsonPath('whatsapp_state', 'accepted')->assertJsonPath('text', '')
+            ->assertJsonPath('media.kind', 'image')->assertJsonStructure(['media' => ['url']]);
+        $this->post($route, ['request_id' => $key, 'image' => $image()], ['Accept' => 'application/json'])->assertOk();
+        $this->postJson($route, ['request_id' => $key, 'text' => 'Otro mensaje'])->assertConflict();
+        $this->post($route, ['request_id' => (string) Str::uuid(),
+            'image' => \Illuminate\Http\UploadedFile::fake()->createWithContent('archivo.txt', 'Esto no es una imagen'),
+        ], ['Accept' => 'application/json'])->assertUnprocessable();
+
+        Http::assertSentCount(2);
+        Http::assertSent(fn ($request) => $request->url() === "$graph/media");
+        Http::assertSent(fn ($request) => $request->url() === "$graph/messages" && $request['type'] === 'image'
+            && $request['image'] === ['id' => '12345678901234'] && $request['to'] === '59170000000');
     }
 
     public function test_whatsapp_keeps_rejected_and_unconfirmed_sends_without_replaying_them(): void

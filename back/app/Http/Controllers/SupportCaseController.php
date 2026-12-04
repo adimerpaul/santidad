@@ -126,6 +126,8 @@ class SupportCaseController extends Controller
         $messages->where('author', 'agent')->load('operator:id,name');
 
         return $this->present($case) + [
+            'customer_phone' => $case->source === 'whatsapp' && preg_match('/\A[1-9][0-9]{6,14}\z/', (string) $case->whatsapp_recipient)
+                ? '+' . $case->whatsapp_recipient : null,
             'messages' => $messages->map(fn (SupportMessage $message) => $this->message($message)),
             'before' => $more ? $messages->first()->id : null,
         ];
@@ -163,14 +165,28 @@ class SupportCaseController extends Controller
 
     public function sendWhatsAppReply(Request $request, int $id, WhatsAppTestReplies $whatsapp, SupportRealtime $realtime)
     {
-        $data = $request->validate(['text' => 'required|string|max:2000', 'request_id' => 'required|uuid']);
+        $image = $request->file('image');
+        $data = $request->validate([
+            'text' => ['nullable', 'required_without:image', 'string', $image ? 'max:1024' : 'max:2000'],
+            'image' => 'nullable|file|image|mimetypes:image/jpeg,image/png|max:5120',
+            'request_id' => 'required|uuid',
+        ], [
+            'image.image' => 'Selecciona una imagen JPG o PNG válida.',
+            'image.mimetypes' => 'Selecciona una imagen JPG o PNG.',
+            'image.max' => 'La imagen debe pesar hasta 5 MB.',
+            'image.uploaded' => 'No se pudo cargar la imagen. Comprueba que pese hasta 5 MB.',
+        ]);
+        $text = $data['text'] ?? '';
+        $imageHash = $image ? hash_file('sha256', $image->getPathname()) : null;
+        $mime = $image?->getMimeType();
         $isAdmin = $this->isAdmin($request);
-        [$reply, $recipient] = DB::transaction(function () use ($request, $id, $data, $whatsapp, $isAdmin) {
+        [$reply, $recipient] = DB::transaction(function () use ($request, $id, $data, $text, $imageHash, $whatsapp, $isAdmin) {
             $case = $this->lockedCase($request, $id);
             abort_unless($case->source === 'whatsapp', 422, 'Esta conversación no pertenece a WhatsApp.');
             $existing = $case->messages()->where('whatsapp_send_key', $data['request_id'])->first();
             if ($existing) {
-                abort_unless($existing->text === $data['text'], 409, 'Esta solicitud ya se usó para otro texto.');
+                abort_unless($existing->text === $text && ($existing->payload['upload_hash'] ?? null) === $imageHash,
+                    409, 'Esta solicitud ya se usó para otro mensaje.');
                 return [$existing, null];
             }
 
@@ -181,13 +197,14 @@ class SupportCaseController extends Controller
                 $case->whatsapp_last_inbound > now()->timestamp - 86400, 422,
                 'Pide un mensaje nuevo al número de prueba para abrir la ventana de respuesta de WhatsApp.');
 
+            abort_if($imageHash !== null && !SupportMessage::hasPayloadColumn(), 503, 'El historial de imágenes todavía no está disponible.');
             $reply = $case->messages()->create([
                 'author' => 'agent',
-                'text' => $data['text'],
+                'text' => $text,
                 'user_id' => $request->user()->id,
                 'whatsapp_send_key' => $data['request_id'],
                 'whatsapp_state' => 'sending',
-            ]);
+            ] + ($imageHash !== null ? ['payload' => ['upload_hash' => $imageHash]] : []));
             $case->touch();
 
             return [$reply, $case->whatsapp_recipient];
@@ -197,11 +214,16 @@ class SupportCaseController extends Controller
             return $this->message($reply, true);
         }
 
-        [$state, $messageId, $diagnostic] = $whatsapp->send($recipient, $reply->text);
-        $branch = DB::transaction(function () use ($id, $reply, $state, $messageId) {
+        [$state, $messageId, $diagnostic, $mediaId] = $image
+            ? $whatsapp->sendUploadedImage($recipient, $text, $image, $mime)
+            : $whatsapp->send($recipient, $text) + [3 => null];
+        $branch = DB::transaction(function () use ($id, $reply, $state, $messageId, $mediaId, $mime) {
             $case = SupportCase::lockForUpdate()->findOrFail($id);
             $reply->whatsapp_state = $state;
             $reply->whatsapp_message_id = $messageId;
+            if ($mediaId !== null) {
+                $reply->payload = $reply->payload + ['media' => ['id' => $mediaId, 'mime' => $mime, 'kind' => 'image']];
+            }
             $reply->save();
             if ($state === 'accepted') {
                 if ($case->status === 'pending') {
@@ -229,13 +251,16 @@ class SupportCaseController extends Controller
 
         $result = $this->message($reply, true);
         if ($state === 'failed') {
-            $code = $diagnostic['code'];
+            $code = $diagnostic['code'] ?? null;
             $hint = match ($code) {
                 190 => 'Meta rechazó el token de acceso. Revisa si sigue vigente y pertenece a la app de prueba.',
                 10, 200, 131005 => 'Meta rechazó los permisos de envío. Revisa whatsapp_business_messaging para el número de prueba.',
                 131047 => 'La ventana de respuesta se cerró. Envía un mensaje nuevo desde el celular al número de prueba.',
                 default => 'Meta rechazó el envío. Revisa la configuración de WhatsApp de prueba.',
             };
+            if (($diagnostic['stage'] ?? null) === 'upload' && $code !== 190) {
+                $hint = 'WhatsApp no pudo cargar la imagen. Vuelve a intentarlo.';
+            }
             $result['whatsapp_error'] = $code === null ? $hint : $hint . " Código de Meta $code.";
         }
 
