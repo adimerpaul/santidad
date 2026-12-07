@@ -229,13 +229,15 @@
               </q-td>
               <q-td key="montoTotal" :props="props">
                 <template v-if="isAdmin">
-                  <span class="text-grey">{{ (props.row.montoTotal).toFixed(2) }} Bs</span>
-                  <span v-if="props.row.descuento > 0" class="text-red-7 text-bold"> - {{ props.row.descuento.toFixed(2) }} Bs</span>
+                  <span class="text-grey">{{ Number(props.row.montoTotal || 0).toFixed(2) }} Bs</span>
+                  <q-badge v-if="Number(props.row.descuento) > 0" color="orange-8" text-color="white" class="q-ml-xs" style="font-size:10px;">
+                    <q-icon name="sell" size="12px" class="q-mr-xs"/>Desc. {{ Number(props.row.descuento).toFixed(2) }} Bs
+                  </q-badge>
                 </template>
                 <template v-else>
                   <span class="text-grey-4">---</span>
-                  <q-badge v-if="props.row.descuento > 0" color="orange-8" text-color="white" class="q-ml-xs" style="font-size:10px;">
-                    <q-icon name="sell" size="12px" class="q-mr-xs"/>-{{ props.row.descuento.toFixed(2) }} Bs
+                  <q-badge v-if="Number(props.row.descuento) > 0" color="orange-8" text-color="white" class="q-ml-xs" style="font-size:10px;">
+                    <q-icon name="sell" size="12px" class="q-mr-xs"/>Desc. {{ Number(props.row.descuento).toFixed(2) }} Bs
                   </q-badge>
                 </template>
               </q-td>
@@ -449,8 +451,7 @@ export default {
       columns: [
         { name: 'opcion', label: 'Opcion', align: 'left', field: 'opcion' },
         { name: 'concepto', label: 'Concepto', align: 'left', field: 'concepto', sortable: true },
-        // { name: 'montoTotal', label: 'Monto total', align: 'left', field: 'montoTotal', sortable: true },
-        { name: 'montoTotal', label: 'Monto total', align: 'left', field: (row) => (row.montoTotal - row.descuento).toFixed(2), sortable: true },
+        { name: 'montoTotal', label: 'Monto total', align: 'left', field: (row) => Number(row.montoTotal || 0).toFixed(2), sortable: true },
         { name: 'agencia', label: 'Agencia', align: 'left', field: 'agencia', sortable: true },
         { name: 'metodoPago', label: 'Metodo de pago', align: 'left', field: 'metodoPago', sortable: true },
         { name: 'proveedorcliente', label: 'Proveedor / cliente', align: 'left', field: 'proveedor / cliente', sortable: true },

@@ -569,9 +569,12 @@
                   <template v-slot:avatar>
                     <q-icon name="discount" color="blue" />
                   </template>
-                  <div class="text-caption">
-                    <strong>Descuento adicional aplicado:</strong> {{ formatCurrency(descuento) }} Bs.
-                    <span v-if="descuentoPorcentaje > 0">({{ descuentoPorcentaje }}% del total sin descuentos)</span>
+                  <div class="text-caption" v-if="Number(descuento) > 0">
+                    <strong>Descuento adicional aplicado:</strong> {{ formatCurrency(descuentoEfectivo) }} Bs.
+                    <span v-if="descuentoPorcentaje > 0">({{ descuentoPorcentaje }}% sobre total con descuento)</span>
+                    <span v-if="formatCurrency(descuentoEfectivo) !== formatCurrency(descuento)" class="text-grey-8">
+                      (ingresado: {{ formatCurrency(descuento) }} Bs., ajustado por redondeo a Bs 0,10)
+                    </span>
                   </div>
                   <div class="text-caption">
                     <strong>Total sin descuentos:</strong> {{ totalSinDescuentos }} Bs.<br>
@@ -1021,6 +1024,17 @@ export default {
       return formatPayable(this.totalCalculado)
     },
 
+    descuentoEfectivo () {
+      const totalConSistema = parseFloat(this.totalConDescuentoSistema) || 0
+      const descAdicional = redondearMoneda(this.descuento)
+      const aporte = redondearMoneda(this.aporte)
+      const totalFinal = parseFloat(this.totalFinal) || 0
+      if (descAdicional > 0 && aporte === 0 && totalConSistema >= totalFinal) {
+        return redondearMoneda(totalConSistema - totalFinal)
+      }
+      return descAdicional
+    },
+
     totalCanasta () {
       return formatPayable(this.totalConDescuentoSistema)
     },
@@ -1184,6 +1198,7 @@ export default {
       } finally { this.cambiandoCanal = false }
     },
     hasProductSavings,
+    redondearMoneda,
     formatCurrency (value) {
       return formatMoney(value)
     },
@@ -1257,15 +1272,16 @@ export default {
 
     // Actualizar descuento desde monto fijo
     actualizarDesdeMonto (nuevoMonto) {
-      if (nuevoMonto === '' || nuevoMonto === null) {
+      if (nuevoMonto === '' || nuevoMonto === null || Number.isNaN(Number(nuevoMonto))) {
         this.descuento = 0
         this.descuentoPorcentaje = 0
       } else {
         this.descuento = redondearMoneda(nuevoMonto)
 
-        // Calcular el porcentaje equivalente sobre el total SIN descuentos
-        if (this.totalSinDescuentos > 0) {
-          this.descuentoPorcentaje = parseFloat(((this.descuento / this.totalSinDescuentos) * 100).toFixed(2))
+        // Calcular el porcentaje equivalente sobre el total con descuento del sistema
+        const baseDescuento = parseFloat(this.totalConDescuentoSistema) || 0
+        if (baseDescuento > 0) {
+          this.descuentoPorcentaje = parseFloat(((this.descuento / baseDescuento) * 100).toFixed(2))
         } else {
           this.descuentoPorcentaje = 0
         }
@@ -1276,14 +1292,15 @@ export default {
 
     // Actualizar descuento desde porcentaje
     actualizarDesdePorcentaje (nuevoPorcentaje) {
-      if (nuevoPorcentaje === '' || nuevoPorcentaje === null) {
+      if (nuevoPorcentaje === '' || nuevoPorcentaje === null || Number.isNaN(Number(nuevoPorcentaje))) {
         this.descuentoPorcentaje = 0
         this.descuento = 0
       } else {
         this.descuentoPorcentaje = parseFloat(nuevoPorcentaje)
 
-        // Calcular el monto equivalente sobre el total SIN descuentos
-        this.descuento = redondearMoneda(this.totalSinDescuentos * (this.descuentoPorcentaje / 100))
+        // Calcular el monto equivalente sobre el total con descuento del sistema
+        const baseDescuento = parseFloat(this.totalConDescuentoSistema) || 0
+        this.descuento = redondearMoneda(baseDescuento * (this.descuentoPorcentaje / 100))
       }
       if (this.qrId) this.cancelarQr()
       this.calcularCambio()
@@ -1291,8 +1308,9 @@ export default {
 
     // Calcular monto desde porcentaje (para el hint)
     calcularMontoDesdePorcentaje () {
-      if (this.descuentoPorcentaje > 0 && this.totalSinDescuentos > 0) {
-        return formatMoney(this.totalSinDescuentos * (this.descuentoPorcentaje / 100))
+      const baseDescuento = parseFloat(this.totalConDescuentoSistema) || 0
+      if (this.descuentoPorcentaje > 0 && baseDescuento > 0) {
+        return formatMoney(baseDescuento * (this.descuentoPorcentaje / 100))
       }
       return '0.00'
     },
@@ -1344,6 +1362,12 @@ export default {
     prepareSaleRequest () {
       if (!this.$store.user?.id) throw new Error('Espere a que termine de cargar su sesión.')
       const totalVenta = redondearMoneda(this.totalFinal)
+      const docCliente = String(this.client?.numeroDocumento ?? '0').trim()
+      const agenciaActual = this.agencias.find(a => Number(a.id) === Number(this.agencia_id))
+      const sucursalSiat = Number(agenciaActual?.sucursal ?? this.$store.user?.agencia?.sucursal ?? 0)
+      if (docCliente !== '0' && sucursalSiat > 0 && totalVenta <= 0) {
+        throw new Error('Una factura con NIT/CI no puede quedar en Bs 0,00. Reduce el descuento manual o emite sin NIT.')
+      }
       if (this.metodoPago === 'Personalizado') {
         const totalDividido = redondearMoneda(
           redondearMoneda(this.montoEfectivoPersonalizado) + redondearMoneda(this.montoQrPersonalizado)

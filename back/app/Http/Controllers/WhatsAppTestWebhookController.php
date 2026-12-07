@@ -339,6 +339,15 @@ class WhatsAppTestWebhookController extends Controller
                 $case->whatsapp_indicator = 'human';
                 $case->whatsapp_handoff_reason = 'El equipo respondió desde WhatsApp Business';
             }
+            if ($deliverToBot && $case->mode === 'bot' && $intake === null && $choice === null && $location === null) {
+                $shipping = app(\App\Services\WhatsAppInterdepartmentalShipping::class)->detect($text);
+                if ($shipping !== null) {
+                    $memory = $case->whatsapp_context_expires_at?->isPast() ? [] : ($case->whatsapp_context ?? []);
+                    $memory['pending_external_shipping'] = $shipping + ['until' => now()->addMinutes(2)->timestamp];
+                    $case->whatsapp_context = $memory;
+                    $case->whatsapp_context_expires_at = now()->addHours(max(1, min(168, (int) config('services.whatsapp_webhook.context_hours', 48))));
+                }
+            }
             $case->touch();
             $attrs = ['author' => $fromApp ? 'whatsapp_app' : 'customer', 'text' => $text];
             if ($mediaPayload !== null && SupportMessage::hasPayloadColumn()) {

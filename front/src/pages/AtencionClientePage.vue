@@ -411,7 +411,7 @@
               </q-avatar>
               <div class="message-bubble" :class="{ 'bot-bubble': message.author === 'bot', 'note-bubble': message.author === 'note' }">
                 <div class="bubble-meta">
-                  <strong class="author-badge" :class="`author-${message.author}`">{{ authors[message.author] }}</strong>
+                  <strong class="author-badge" :class="`author-${message.author}`">{{ message.author_name || authors[message.author] }}</strong>
                   <small>{{ time(message.at) }}{{ messageStatus(message) }}</small>
                 </div>
                 <div
@@ -2015,12 +2015,13 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 
 .bubble-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 2px 10px;
   margin-bottom: 3px;
 }
-.author-badge { font-size: 11px; font-weight: 700; }
+.author-badge { font-size: 11px; font-weight: 700; overflow-wrap: anywhere; }
 .author-customer { color: #1d4ed8; }
 .author-bot { color: #6d28d9; }
 .author-agent { color: #0f766e; }

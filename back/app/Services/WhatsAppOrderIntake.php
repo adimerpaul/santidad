@@ -125,6 +125,9 @@ class WhatsAppOrderIntake
         }
 
         $ctx = is_array($case->whatsapp_context) ? $case->whatsapp_context : [];
+        if (!empty($ctx['external_shipping'])) {
+            return false;
+        }
         if ($case->order_id === null && empty($ctx['post_order_assist'])) {
             return false;
         }
@@ -169,6 +172,9 @@ class WhatsAppOrderIntake
         }
 
         if ($choice === null && $location === null && $this->detect($rawMessage) !== null) {
+            return false;
+        }
+        if ($choice === null && $location === null && app(WhatsAppInterdepartmentalShipping::class)->detect($rawMessage) !== null) {
             return false;
         }
 

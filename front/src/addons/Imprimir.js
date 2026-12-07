@@ -34,9 +34,16 @@ export class Imprimir {
       const ClaseConversor = conversor.conversorNumerosALetras
       const miConversor = new ClaseConversor()
       const montoTotal = parseFloat(factura.montoTotal) || 0
-      const descuento = parseFloat(factura.descuento) || 0
-      // SIAT: montoTotal = suma de subtotales - descuentoAdicional
-      const subtotal = montoTotal + descuento
+      const aporte = parseFloat(factura.aporte) || 0
+      const descuentoRegistrado = parseFloat(factura.descuento) || 0
+      const sumaSubTotales = Array.isArray(factura.details) && factura.details.length
+        ? factura.details.reduce((acc, d) => acc + (parseFloat(d.subTotal) || 0), 0)
+        : 0
+      // SIAT: montoTotal = suma de subtotales - descuentoAdicional (consistente con redondeo a Bs 0,10 si no hay aporte)
+      const descuento = aporte === 0 && sumaSubTotales > 0 && (descuentoRegistrado > 0 || Math.abs(sumaSubTotales - montoTotal) <= 0.1001)
+        ? Math.max(0, Math.round((sumaSubTotales - montoTotal) * 100) / 100)
+        : descuentoRegistrado
+      const subtotal = Math.round((montoTotal + descuento) * 100) / 100
       const entero = Math.floor(montoTotal)
       const centavos = String(Math.round((montoTotal - entero) * 100)).padStart(2, '0')
       const literal = miConversor.convertToText(entero)

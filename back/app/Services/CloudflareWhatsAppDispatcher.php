@@ -39,6 +39,10 @@ class CloudflareWhatsAppDispatcher
         if (!$existing && app(WhatsAppOrderIntake::class)->detect($message->text) !== null) {
             return false;
         }
+        if (!$existing && $choice === null && $location === null
+            && app(WhatsAppInterdepartmentalShipping::class)->request($case, $message->text) !== null) {
+            return false;
+        }
         $topics = $this->language->detect($message->text);
         if (!$existing && array_intersect($topics, ['urgencia', 'farmaceutica', 'manipulacion', 'queja', 'humano', 'seguimiento'])) {
             return false;

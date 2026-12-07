@@ -108,14 +108,14 @@ async function main () {
         if ((request.headers()['content-type'] || '').startsWith('multipart/form-data')) {
           assert.match(request.postData(), /name="image"; filename="adjunto\.png"/)
           assert.match(request.postData(), /Texto de la foto/)
-          const reply = { id: 41, author: 'agent', author_initials: 'AR', text: 'Texto de la foto', whatsapp_state: 'accepted', at: new Date().toISOString() }
+          const reply = { id: 41, author: 'agent', author_initials: 'AR', author_name: 'Ángela Ruiz', text: 'Texto de la foto', whatsapp_state: 'accepted', at: new Date().toISOString() }
           supportCase.messages.push(reply)
           return route.fulfill({ status: 201, json: reply })
         }
         const body = request.postDataJSON()
         assert.equal(body.text, 'Respuesta desde Santidad')
         assert.match(body.request_id, /^[\da-f-]{36}$/)
-        const reply = { id: 4, author: 'agent', author_initials: 'AR', text: body.text, whatsapp_state: 'accepted', at: new Date().toISOString() }
+        const reply = { id: 4, author: 'agent', author_initials: 'AR', author_name: 'Ángela Ruiz', text: body.text, whatsapp_state: 'accepted', at: new Date().toISOString() }
         supportCase.messages.push(reply)
         return route.fulfill({ status: 201, json: reply })
       }
@@ -226,6 +226,7 @@ async function main () {
     await page.getByRole('textbox', { name: 'Escribir respuesta', exact: true }).fill('Respuesta desde Santidad')
     await page.getByRole('button', { name: 'Enviar por WhatsApp', exact: true }).click()
     await page.locator('.message-bubble').filter({ hasText: 'Respuesta desde Santidad' }).getByText(/Aceptado por WhatsApp/).waitFor()
+    await page.locator('.message-bubble').filter({ hasText: 'Respuesta desde Santidad' }).getByText('Ángela Ruiz', { exact: true }).waitFor()
     assert.equal(await page.locator('.message-row.outgoing .agent-avatar').textContent(), 'AR')
     await page.getByText('+59170000000', { exact: true }).waitFor()
     const imageBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1CkAAAAASUVORK5CYII=', 'base64')
@@ -243,6 +244,7 @@ async function main () {
     await page.getByRole('textbox', { name: 'Escribir respuesta', exact: true }).fill('Texto de la foto')
     await page.getByRole('button', { name: 'Enviar por WhatsApp', exact: true }).click()
     await page.locator('.message-bubble').filter({ hasText: 'Texto de la foto' }).getByText(/Aceptado por WhatsApp/).waitFor()
+    await page.locator('.message-bubble').filter({ hasText: 'Texto de la foto' }).getByText('Ángela Ruiz', { exact: true }).waitFor()
     await page.getByRole('img', { name: 'Vista previa de la imagen' }).waitFor({ state: 'hidden' })
     supportCase.messages.push({ id: 5, author: 'whatsapp_app', text: 'Respuesta desde el celular', at: new Date().toISOString() })
     await page.evaluate(() => window.fixtureSocket.emit('support_messages', [1]))

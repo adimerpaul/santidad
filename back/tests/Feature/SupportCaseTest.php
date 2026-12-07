@@ -97,10 +97,11 @@ class SupportCaseTest extends TestCase
         $this->getJson("/api/support/cases/$first")->assertJsonPath('mode', 'bot')->assertJsonPath('messages.0.text', 'Nota Central');
         $this->patchJson("/api/support/cases/$first", ['action' => 'manual'])->assertOk();
         $this->postJson("/api/support/cases/$first/messages", ['author' => 'agent', 'text' => 'Respuesta guardada'])
-            ->assertCreated()->assertJsonPath('author_initials', 'ÁR');
+            ->assertCreated()->assertJsonPath('author_initials', 'ÁR')->assertJsonPath('author_name', 'Ángela Ruiz');
         $this->authenticate(1);
         $history = $this->getJson("/api/support/cases/$first")->assertOk()->json('messages');
         $this->assertSame('ÁR', collect($history)->firstWhere('author', 'agent')['author_initials']);
+        $this->assertSame('Ángela Ruiz', collect($history)->firstWhere('author', 'agent')['author_name']);
         $this->authenticate(2);
         $this->patchJson("/api/support/cases/$first", ['action' => 'resolve'])->assertJsonPath('status', 'resolved');
         $this->postJson("/api/support/cases/$first/messages", ['author' => 'note', 'text' => 'Otra nota'])->assertUnprocessable();
@@ -2881,6 +2882,64 @@ class SupportCaseTest extends TestCase
     private function lastBotText(): string
     {
         return DB::table('support_messages')->where('author', 'bot')->latest('id')->value('text');
+    }
+
+    public function test_external_shipping_keeps_requested_details_and_hands_over_before_ai(): void
+    {
+        $this->enableBot();
+        Http::fake(['https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.shipping-reply']]])]);
+        $product = DB::table('products')->insertGetId([
+            'nombre' => 'MELASNEL CREMA X 50GR', 'activo' => 'ACTIVO', 'whatsapp_classification' => 'non_regulated',
+        ]);
+        $this->postWhatsAppText('wamid.shipping-start', 'Hola')->assertOk();
+        $case = SupportCase::firstOrFail();
+        $case->whatsapp_context = ['product_id' => $product, 'branch_id' => 2, 'branch_confirmed' => true];
+        $case->whatsapp_context_expires_at = now()->addHour();
+        $case->save();
+        $this->configureCloudflare();
+
+        $messages = collect(['Quisiera 2u pero para envio a la ciudad de Cbba', 'Ya previamente consulte y me dijo que es posible'])
+            ->map(fn ($body, $index) => ['id' => "wamid.shipping-$index", 'from' => '59170000000',
+                'timestamp' => (string) now()->timestamp, 'type' => 'text', 'text' => ['body' => $body]])->all();
+        $body = json_encode(['object' => 'whatsapp_business_account', 'entry' => [['changes' => [[
+            'field' => 'messages', 'value' => ['metadata' => ['phone_number_id' => '123456789'], 'messages' => $messages],
+        ]]]]], JSON_THROW_ON_ERROR);
+        $this->call('POST', '/api/webhooks/whatsapp', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_HUB_SIGNATURE_256' => 'sha256=' . hash_hmac('sha256', $body, 'whatsapp-test-secret'),
+        ], $body)->assertOk();
+
+        $case->refresh();
+        $this->assertSame('manual', $case->mode);
+        $this->assertSame('pending', $case->status);
+        $this->assertSame('human', $case->whatsapp_indicator);
+        $this->assertSame('Cochabamba', $case->whatsapp_context['external_shipping']['destination']);
+        $this->assertSame(2, $case->whatsapp_context['external_shipping']['quantity']);
+        $this->assertSame($product, $case->whatsapp_context['external_shipping']['product_id']);
+        $this->assertStringContainsString('2 unidades* de *MELASNEL CREMA X 50GR* por encomienda a *Cochabamba*', $this->lastBotText());
+        $this->assertStringContainsString('confirme si es posible el envío', $this->lastBotText());
+        $this->assertDatabaseCount('whatsapp_ai_events', 0);
+        $this->postWhatsAppText('wamid.shipping-after', 'Quisiera coordinar el envio por favor')->assertOk();
+        $this->assertSame('manual', $case->refresh()->mode);
+        $this->assertSame(1, $case->messages()->where('author', 'bot')->where('text', 'like', '%encomienda a%')->count());
+
+        $shipping = app(\App\Services\WhatsAppInterdepartmentalShipping::class);
+        $this->assertNull($shipping->detect('¿Hacen delivery en Oruro?'));
+        $this->assertNull($shipping->detect('Quiero envío en La Paz entre Rodríguez y 6 de Octubre'));
+        foreach ([
+            'Cochabamba' => 'Envío a Cbba',
+            'La Paz' => 'Encomienda a La Paz',
+            'Santa Cruz' => '¿Hacen envíos a Santa Cruz?',
+            'Chuquisaca' => 'Envío al departamento de Chuquisaca',
+            'Potosí' => 'Envío a Potosí',
+            'Tarija' => 'Encomienda para Tarija',
+            'Beni' => 'Envío al departamento del Beni',
+            'Pando' => 'Encomienda para Pando',
+        ] as $destination => $question) {
+            $plan = $shipping->plan($case, $question);
+            $this->assertSame('human', $plan['indicator'] ?? null, $question);
+            $this->assertSame($destination, $plan['context']['external_shipping']['destination'] ?? null, $question);
+        }
     }
 
     private function postWhatsAppText(string $messageId, string $text, string $phoneId = '123456789', bool $fromApp = false, ?string $choice = null, string $sender = '59170000000')

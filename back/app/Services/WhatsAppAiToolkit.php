@@ -62,6 +62,11 @@ class WhatsAppAiToolkit
             return $this->package($plan, [], $this->emptyGrounding($sanitized), []);
         }
 
+        if ($choice === null && $location === null
+            && ($shipping = app(WhatsAppInterdepartmentalShipping::class)->plan($case, $rawMessage)) !== null) {
+            return $this->package($shipping, ['derivacion' => 'atencion_humana'], $this->emptyGrounding($sanitized), []);
+        }
+
         // Check if raw message or any AI search query targets a restricted/clinical item
         if ($choice === null && $this->catalog->hasRestrictedMatch($cleanMessage)) {
             $plan = $this->conversation->plan($case, $cleanMessage, $choice, $location);

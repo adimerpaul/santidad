@@ -37,6 +37,10 @@ class WhatsAppConversation
         if ($choice === null && $location === null && ($intake = app(WhatsAppOrderIntake::class)->detect($message)) !== null) {
             return app(WhatsAppOrderIntake::class)->buildBotPlan($intake, $case);
         }
+        if ($choice === null && $location === null
+            && ($shipping = app(WhatsAppInterdepartmentalShipping::class)->plan($case, $message)) !== null) {
+            return $shipping;
+        }
         $text = $this->language->normalize(mb_substr($message, 0, 500));
         $intents = $this->language->detect($text);
         if ($intents === ['desconocida'] && !empty($memory['product_id']) && preg_match('/^(?:y )?en que sucursal(?:es)?[ .]*$/', $text)) {

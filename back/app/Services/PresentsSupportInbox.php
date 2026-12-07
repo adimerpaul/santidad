@@ -77,6 +77,7 @@ trait PresentsSupportInbox
         return [
             'id' => $message->id,
             'author' => $message->author,
+            'author_name' => $operator?->name,
             'author_initials' => $operator?->name ? $this->initials($operator->name) : null,
             'text' => $message->text,
             'at' => $message->created_at->toISOString(),
