@@ -552,17 +552,19 @@
                   </div>
                   <q-btn
                     v-if="qrImage"
-                    tag="a"
-                    :href="qrImage"
-                    download="qr-pago"
                     class="q-mr-sm q-mb-xs"
-                    outline
-                    color="primary"
-                    icon="download"
+                    :outline="!qrCopiado"
+                    :unelevated="qrCopiado"
+                    :color="qrCopiado ? 'positive' : 'primary'"
+                    :icon="qrCopiado ? 'check_circle' : 'content_copy'"
                     no-caps
-                    label="Descargar QR"
+                    :label="qrCopiado ? '¡QR copiado!' : 'Copiar QR'"
+                    :loading="qrCopiando"
                     :disable="qrCancelando"
-                  />
+                    @click="copiarQrImagen"
+                  >
+                    <q-tooltip>Copia la tarjeta QR con monto y referencia para pegarla con Ctrl + V en WhatsApp</q-tooltip>
+                  </q-btn>
                   <q-btn
                     color="negative"
                     icon="cancel"
@@ -819,6 +821,8 @@ export default {
       qrImage: null,
       qrGenerando: false,
       qrCancelando: false,
+      qrCopiando: false,
+      qrCopiado: false,
       documents: [],
       metodoPago: 'Efectivo',
       montoEfectivoPersonalizado: 0,
@@ -949,6 +953,7 @@ export default {
     if (this.productosAbort) this.productosAbort.abort()
     this.closeClientDisplay()
     this.detenerPollingQr()
+    clearTimeout(this._qrCopyTimer)
   },
   computed: {
     comboGroups () {
@@ -1709,11 +1714,14 @@ export default {
 
     resetQrState () {
       this.detenerPollingQr()
+      clearTimeout(this._qrCopyTimer)
       const teniaQr = !!this.qrId
       this.qrId = null
       this.qrImage = null
       this.qrGenerando = false
       this.qrCancelando = false
+      this.qrCopiando = false
+      this.qrCopiado = false
       if (teniaQr) {
         this.notifySocket('clienteQrData', {
           qrImage: '',
@@ -1722,6 +1730,208 @@ export default {
           agencia_id: this.agencia_id,
           caja: this.caja_numero
         })
+      }
+    },
+
+    nombreArchivoQr () {
+      const monto = `${formatMoney(this.montoParaQr || 0)}Bs`
+      const rawNombre = String(this.client?.nombreRazonSocial || '').trim()
+      const doc = String(this.client?.numeroDocumento || '0').trim()
+      const pedido = this.onlineTickets?.[0]?.number || ''
+      const etiqueta = [
+        pedido,
+        rawNombre && rawNombre.toUpperCase() !== 'SN' ? rawNombre : (doc !== '0' ? `NIT-${doc}` : (this.caja_numero ? `Caja${this.caja_numero}` : ''))
+      ]
+        .filter(Boolean)
+        .join('_')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^A-Za-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 36)
+      const ahora = new Date()
+      const hh = String(ahora.getHours()).padStart(2, '0')
+      const mm = String(ahora.getMinutes()).padStart(2, '0')
+      const ref = String(this.qrId || '').slice(-4)
+      return ['QR', monto, etiqueta, `${hh}h${mm}`, ref].filter(Boolean).join('_') + '.png'
+    },
+
+    dataUrlToPngBlob (dataUrl) {
+      const partes = String(dataUrl || '').split(',')
+      const bin = window.atob(partes[1] || '')
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+      return new window.Blob([bytes], { type: 'image/png' })
+    },
+
+    generarTarjetaQrBlob () {
+      const src = this.qrImage
+      const montoTexto = `Bs ${formatMoney(this.montoParaQr || 0)}`
+      const agenciaActual = this.agencias.find(a => Number(a.id) === Number(this.agencia_id))
+      const sucursal = String(agenciaActual?.nombre || this.$store.user?.agencia?.nombre || '').trim()
+      const rawNombre = String(this.client?.nombreRazonSocial || '').trim()
+      const doc = String(this.client?.numeroDocumento || '0').trim()
+      const clienteLinea = rawNombre && rawNombre.toUpperCase() !== 'SN'
+        ? (doc !== '0' ? `${rawNombre} (${doc})` : rawNombre)
+        : (doc !== '0' ? `NIT/CI: ${doc}` : '')
+      const pedidoLinea = this.onlineTickets.length
+        ? `Pedido: ${this.onlineTickets.map(t => t.number).join(', ')}`
+        : ''
+      const ahora = new Date()
+      const fechaTexto = ahora.toLocaleDateString('es-BO', { day: '2-digit', month: '2-digit', year: 'numeric' }) +
+        ' ' + ahora.toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit', hour12: false })
+      const ref = String(this.qrId || '').slice(-6)
+      const metaPartes = [
+        fechaTexto,
+        this.caja_numero ? `Caja ${this.caja_numero}` : '',
+        ref ? `Ref #${ref}` : ''
+      ].filter(Boolean)
+
+      return new Promise(resolve => {
+        const img = new window.Image()
+        img.onload = () => {
+          try {
+            const extraLines = [clienteLinea, pedidoLinea].filter(Boolean)
+            const width = 460
+            const height = 520 + (extraLines.length * 24)
+            const canvas = document.createElement('canvas')
+            canvas.width = width
+            canvas.height = height
+            const ctx = canvas.getContext('2d')
+
+            // Fondo general
+            ctx.fillStyle = '#f4f7fb'
+            ctx.fillRect(0, 0, width, height)
+
+            // Encabezado institucional
+            ctx.fillStyle = '#163a5f'
+            ctx.fillRect(0, 0, width, 78)
+            ctx.fillStyle = '#ffffff'
+            ctx.textAlign = 'center'
+            ctx.font = 'bold 19px Arial, sans-serif'
+            ctx.fillText('FARMACIA SANTIDAD DIVINA', width / 2, sucursal ? 34 : 46)
+            if (sucursal) {
+              ctx.fillStyle = '#cfe2f3'
+              ctx.font = '13px Arial, sans-serif'
+              ctx.fillText(sucursal.slice(0, 48), width / 2, 57)
+            }
+
+            // Marco blanco del QR
+            const qrBox = 290
+            const qrX = (width - qrBox) / 2
+            const qrY = 96
+            ctx.fillStyle = '#ffffff'
+            ctx.strokeStyle = '#dbe4f0'
+            ctx.lineWidth = 2
+            ctx.fillRect(qrX, qrY, qrBox, qrBox)
+            ctx.strokeRect(qrX, qrY, qrBox, qrBox)
+
+            const pad = 16
+            ctx.imageSmoothingEnabled = false
+            ctx.drawImage(img, qrX + pad, qrY + pad, qrBox - pad * 2, qrBox - pad * 2)
+            ctx.imageSmoothingEnabled = true
+
+            // Bloque del monto a pagar
+            let cursorY = qrY + qrBox + 20
+            const pillW = 360
+            const pillH = 48
+            const pillX = (width - pillW) / 2
+            ctx.fillStyle = '#e8f5e9'
+            ctx.strokeStyle = '#a5d6a7'
+            ctx.lineWidth = 1.5
+            ctx.fillRect(pillX, cursorY, pillW, pillH)
+            ctx.strokeRect(pillX, cursorY, pillW, pillH)
+
+            ctx.fillStyle = '#1b5e20'
+            ctx.font = 'bold 21px Arial, sans-serif'
+            ctx.fillText(`MONTO: ${montoTexto}`, width / 2, cursorY + 31)
+            cursorY += pillH + 24
+
+            // Datos del cliente / pedido
+            ctx.fillStyle = '#263238'
+            ctx.font = 'bold 14px Arial, sans-serif'
+            extraLines.forEach(line => {
+              ctx.fillText(line.slice(0, 52), width / 2, cursorY)
+              cursorY += 24
+            })
+
+            // Fecha, caja y referencia
+            ctx.fillStyle = '#546e7a'
+            ctx.font = '12px Arial, sans-serif'
+            ctx.fillText(metaPartes.join('  ·  '), width / 2, cursorY)
+            cursorY += 22
+            ctx.fillStyle = '#78909c'
+            ctx.font = '11px Arial, sans-serif'
+            ctx.fillText('Código QR de un solo uso · Pago bancario', width / 2, cursorY)
+
+            canvas.toBlob(blob => {
+              resolve(blob || this.dataUrlToPngBlob(src))
+            }, 'image/png')
+          } catch (e) {
+            resolve(this.dataUrlToPngBlob(src))
+          }
+        }
+        img.onerror = () => resolve(this.dataUrlToPngBlob(src))
+        img.src = src
+      })
+    },
+
+    async copiarQrImagen () {
+      if (!this.qrImage || this.qrCopiando) return
+      this.qrCopiando = true
+      try {
+        const blobPromise = this.generarTarjetaQrBlob()
+        let copiado = false
+
+        if (navigator.clipboard?.write && typeof window.ClipboardItem === 'function') {
+          try {
+            await navigator.clipboard.write([
+              new window.ClipboardItem({ 'image/png': blobPromise })
+            ])
+            copiado = true
+          } catch (errPromise) {
+            const blob = await blobPromise
+            await navigator.clipboard.write([
+              new window.ClipboardItem({ 'image/png': blob })
+            ])
+            copiado = true
+          }
+        }
+
+        if (copiado) {
+          this.qrCopiado = true
+          clearTimeout(this._qrCopyTimer)
+          this._qrCopyTimer = setTimeout(() => { this.qrCopiado = false }, 2500)
+          this.$q.notify({
+            type: 'positive',
+            icon: 'check_circle',
+            message: 'QR copiado al portapapeles. Pégalo con Ctrl + V en WhatsApp.',
+            timeout: 2500
+          })
+          return
+        }
+
+        // Respaldo solo si el navegador bloquea portapapeles por HTTP sin SSL
+        const blob = await blobPromise
+        const url = window.URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = this.nombreArchivoQr()
+        document.body.appendChild(link)
+        link.click()
+        document.body.removeChild(link)
+        setTimeout(() => window.URL.revokeObjectURL(url), 1000)
+        this.$q.notify({
+          type: 'info',
+          icon: 'download',
+          message: 'El navegador requiere HTTPS para copiar imágenes; se descargó el QR identificado.',
+          timeout: 3500
+        })
+      } catch (err) {
+        console.error('Error copiando imagen QR:', err)
+        this.$alert.error('No se pudo copiar la imagen del QR.')
+      } finally {
+        this.qrCopiando = false
       }
     },
 
