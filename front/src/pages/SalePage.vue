@@ -1791,77 +1791,99 @@ export default {
         const img = new window.Image()
         img.onload = () => {
           try {
+            const w0 = Math.max(1, img.naturalWidth || img.width || 300)
+            const h0 = Math.max(1, img.naturalHeight || img.height || w0)
+
+            // 1) Copiar el QR 1:1 sobre blanco puro sin alterar ni interpolar píxeles
+            const srcCanvas = document.createElement('canvas')
+            srcCanvas.width = w0
+            srcCanvas.height = h0
+            const srcCtx = srcCanvas.getContext('2d')
+            srcCtx.fillStyle = '#ffffff'
+            srcCtx.fillRect(0, 0, w0, h0)
+            srcCtx.imageSmoothingEnabled = false
+            srcCtx.drawImage(img, 0, 0, w0, h0)
+
+            // 2) Escalar únicamente por múltiplo entero exacto (1x, 2x, 3x, 4x...)
+            //    Nunca reducir ni usar decimales: evita distorsión de módulos QR y soporta compresión de WhatsApp
+            const scale = w0 >= 640 ? 1 : Math.max(1, Math.ceil(640 / w0))
+            const qrW = w0 * scale
+            const qrH = h0 * scale
+            const quietPad = 64
+
             const extraLines = [clienteLinea, pedidoLinea].filter(Boolean)
-            const width = 460
-            const height = 520 + (extraLines.length * 24)
+            const headerH = 136
+            const footerH = 220 + (extraLines.length * 38)
+            const rawWidth = Math.max(920, qrW + (quietPad * 2))
+            const width = rawWidth % 2 === 0 ? rawWidth : rawWidth + 1
+            const height = headerH + quietPad + qrH + quietPad + footerH
+
             const canvas = document.createElement('canvas')
             canvas.width = width
             canvas.height = height
             const ctx = canvas.getContext('2d')
 
-            // Fondo general
-            ctx.fillStyle = '#f4f7fb'
+            // Fondo blanco puro en toda la zona del QR (quiet zone limpia sin bordes pegados)
+            ctx.fillStyle = '#ffffff'
             ctx.fillRect(0, 0, width, height)
 
-            // Encabezado institucional
+            // Encabezado institucional en alta resolución
             ctx.fillStyle = '#163a5f'
-            ctx.fillRect(0, 0, width, 78)
+            ctx.fillRect(0, 0, width, headerH)
             ctx.fillStyle = '#ffffff'
             ctx.textAlign = 'center'
-            ctx.font = 'bold 19px Arial, sans-serif'
-            ctx.fillText('FARMACIA SANTIDAD DIVINA', width / 2, sucursal ? 34 : 46)
+            ctx.font = 'bold 34px Arial, sans-serif'
+            ctx.fillText('FARMACIA SANTIDAD DIVINA', width / 2, sucursal ? 60 : 80)
             if (sucursal) {
               ctx.fillStyle = '#cfe2f3'
-              ctx.font = '13px Arial, sans-serif'
-              ctx.fillText(sucursal.slice(0, 48), width / 2, 57)
+              ctx.font = '23px Arial, sans-serif'
+              ctx.fillText(sucursal.slice(0, 48), width / 2, 98)
             }
 
-            // Marco blanco del QR
-            const qrBox = 290
-            const qrX = (width - qrBox) / 2
-            const qrY = 96
-            ctx.fillStyle = '#ffffff'
-            ctx.strokeStyle = '#dbe4f0'
-            ctx.lineWidth = 2
-            ctx.fillRect(qrX, qrY, qrBox, qrBox)
-            ctx.strokeRect(qrX, qrY, qrBox, qrBox)
-
-            const pad = 16
+            // QR centrado en coordenadas enteras exactas y sin suavizado borroso
+            const qrX = Math.floor((width - qrW) / 2)
+            const qrY = headerH + quietPad
             ctx.imageSmoothingEnabled = false
-            ctx.drawImage(img, qrX + pad, qrY + pad, qrBox - pad * 2, qrBox - pad * 2)
+            ctx.drawImage(srcCanvas, 0, 0, w0, h0, qrX, qrY, qrW, qrH)
             ctx.imageSmoothingEnabled = true
 
-            // Bloque del monto a pagar
-            let cursorY = qrY + qrBox + 20
-            const pillW = 360
-            const pillH = 48
-            const pillX = (width - pillW) / 2
+            // Sección inferior informativa separada debajo del margen blanco del QR
+            const infoTop = qrY + qrH + quietPad
+            ctx.fillStyle = '#f4f7fb'
+            ctx.fillRect(0, infoTop, width, height - infoTop)
+            ctx.fillStyle = '#dbe4f0'
+            ctx.fillRect(0, infoTop, width, 2)
+
+            let cursorY = infoTop + 28
+            const pillW = Math.min(width - 96, 700)
+            const pillH = 80
+            const pillX = Math.floor((width - pillW) / 2)
             ctx.fillStyle = '#e8f5e9'
-            ctx.strokeStyle = '#a5d6a7'
-            ctx.lineWidth = 1.5
+            ctx.strokeStyle = '#81c784'
+            ctx.lineWidth = 3
             ctx.fillRect(pillX, cursorY, pillW, pillH)
             ctx.strokeRect(pillX, cursorY, pillW, pillH)
 
             ctx.fillStyle = '#1b5e20'
-            ctx.font = 'bold 21px Arial, sans-serif'
-            ctx.fillText(`MONTO: ${montoTexto}`, width / 2, cursorY + 31)
-            cursorY += pillH + 24
+            ctx.font = 'bold 36px Arial, sans-serif'
+            ctx.fillText(`MONTO: ${montoTexto}`, width / 2, cursorY + 53)
+            cursorY += pillH + 42
 
             // Datos del cliente / pedido
-            ctx.fillStyle = '#263238'
-            ctx.font = 'bold 14px Arial, sans-serif'
+            ctx.fillStyle = '#1f2937'
+            ctx.font = 'bold 24px Arial, sans-serif'
             extraLines.forEach(line => {
               ctx.fillText(line.slice(0, 52), width / 2, cursorY)
-              cursorY += 24
+              cursorY += 38
             })
 
             // Fecha, caja y referencia
-            ctx.fillStyle = '#546e7a'
-            ctx.font = '12px Arial, sans-serif'
+            ctx.fillStyle = '#4b5563'
+            ctx.font = '21px Arial, sans-serif'
             ctx.fillText(metaPartes.join('  ·  '), width / 2, cursorY)
-            cursorY += 22
-            ctx.fillStyle = '#78909c'
-            ctx.font = '11px Arial, sans-serif'
+            cursorY += 34
+            ctx.fillStyle = '#6b7280'
+            ctx.font = '19px Arial, sans-serif'
             ctx.fillText('Código QR de un solo uso · Pago bancario', width / 2, cursorY)
 
             canvas.toBlob(blob => {
