@@ -551,6 +551,19 @@
                     El cliente debe escanear el código QR con su app bancaria para pagar {{ montoParaQr }} Bs.
                   </div>
                   <q-btn
+                    v-if="qrImage"
+                    tag="a"
+                    :href="qrImage"
+                    download="qr-pago"
+                    class="q-mr-sm q-mb-xs"
+                    outline
+                    color="primary"
+                    icon="download"
+                    no-caps
+                    label="Descargar QR"
+                    :disable="qrCancelando"
+                  />
+                  <q-btn
                     color="negative"
                     icon="cancel"
                     no-caps
