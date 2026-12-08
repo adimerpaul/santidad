@@ -726,6 +726,32 @@ class WhatsAppConversation
         $askedPromo = in_array('promociones', $intents, true)
             || (bool) preg_match('/\b(promoci(?:on|ones)|promos?|ofertas?|descuentos?|rebajas?)\b/', $normalized);
         if (!$branch && ($order || $availability || $priceRequested)) {
+            $quantity = max(1, (int) ($memory['quantity'] ?? 1));
+            $activeBranches = $this->directory->active();
+            $branchesWithStock = $activeBranches
+                ->filter(fn (Agencia $b) => $this->catalog->availability($product, $b, $quantity) === true)
+                ->values();
+
+            if ($branchesWithStock->isEmpty() && $this->isConfirmedOutOfStockEverywhere($product, $quantity, $activeBranches)) {
+                $memory['pending'] = null;
+                $memory['branch_id'] = null;
+                $memory['branch_confirmed'] = false;
+                $memory['price_without_branch'] = true;
+                unset($memory['pending_availability'], $memory['pending_price'], $memory['pending_promo']);
+
+                return $this->result(
+                    $this->formatOutOfStockProductText($product, $quantity, $priceRequested, $askedPromo),
+                    $memory,
+                    'automatic'
+                ) + [
+                    'products' => [$product->id],
+                    'introduce' => false,
+                    'skip_ai_rewrite' => true,
+                    'product_image' => $this->catalog->imageUrl($product),
+                    'product_image_name' => $this->catalog->imageFilename($product),
+                ];
+            }
+
             $memory['pending'] = 'product_branch';
             $memory['pending_availability'] = $availability;
             $memory['pending_price'] = $priceRequested || $askedPromo;
@@ -733,10 +759,6 @@ class WhatsAppConversation
             $memory['branch_id'] = null;
             $memory['branch_confirmed'] = false;
 
-            $quantity = $memory['quantity'] ?? 1;
-            $branchesWithStock = $this->directory->active()
-                ->filter(fn (Agencia $b) => $this->catalog->availability($product, $b, $quantity) === true)
-                ->values();
             $interactive = $this->buildProductBranchInteractive($product, $branchesWithStock, $priceRequested || $askedPromo);
 
             $introText = "¡Con gusto! Encontré *$product->nombre*. ¿En qué sucursal deseas consultar su disponibilidad" . ($priceRequested ? ', precio' : '') . ' y dirección?';
@@ -1099,11 +1121,61 @@ class WhatsAppConversation
         return "Encontré *{$count} presentaciones*.\n\n👇 Toca *Ver disponibilidad* y elige una presentación. También puedes escribir su nombre.";
     }
 
+    public function isConfirmedOutOfStockEverywhere(Product $product, int $quantity = 1, ?Collection $activeBranches = null): bool
+    {
+        $branches = $activeBranches ?? $this->directory->active();
+        if ($branches->isEmpty()) {
+            return false;
+        }
+        $hasAnyConfirmedFalse = false;
+        foreach ($branches as $b) {
+            $avail = $this->catalog->availability($product, $b, $quantity);
+            if ($avail === true) {
+                return false;
+            }
+            if ($avail === false) {
+                $hasAnyConfirmedFalse = true;
+            }
+        }
+
+        return $hasAnyConfirmedFalse;
+    }
+
+    public function formatOutOfStockProductText(
+        Product $product,
+        int $quantity = 1,
+        bool $priceRequested = false,
+        bool $askedPromo = false
+    ): string {
+        if ($quantity > 1 && !$this->isConfirmedOutOfStockEverywhere($product, 1)) {
+            return "Por el momento ninguna de nuestras sucursales cuenta con {$quantity} unidades disponibles de *{$product->nombre}*. 🙏\n\n¿Deseas consultar disponibilidad por una cantidad menor o revisar otro producto?";
+        }
+
+        $lines = [
+            "Por el momento *{$product->nombre}* se encuentra sin stock disponible en nuestras sucursales. 🙏",
+        ];
+
+        if ($priceRequested || $askedPromo) {
+            $pricingInfo = $this->catalog->pricingDetails($product);
+            if (!empty($pricingInfo['precio_final_bs'])) {
+                if ($askedPromo && !empty($pricingInfo['tiene_descuento'])) {
+                    $pctStr = rtrim(rtrim(number_format($pricingInfo['porcentaje'], 2, ',', '.'), '0'), ',');
+                    $promoTag = !empty($pricingInfo['promocion']) ? " (*{$pricingInfo['promocion']}*)" : '';
+                    $lines[] = "💰 Precio referencial con *{$pctStr}% de descuento*{$promoTag}: *Bs {$pricingInfo['precio_final_bs']}* (antes Bs {$pricingInfo['precio_normal_bs']}).";
+                } else {
+                    $lines[] = "💰 Precio referencial: *Bs {$pricingInfo['precio_final_bs']}*.";
+                }
+            }
+        }
+
+        return implode("\n", $lines) . "\n\n¿Deseas consultar otra presentación o algún otro producto?";
+    }
+
     public function formatAllBranchesProductText(Product $product, Collection $branchesWithStock, bool $priceRequested = false): string
     {
         $sorted = WhatsAppBranchDirectory::sortBranches($branchesWithStock);
         if ($sorted->isEmpty()) {
-            return "Por el momento no figura stock disponible de *{$product->nombre}* en nuestras sucursales.\n\n¿Deseas consultar otra presentación o producto?";
+            return $this->formatOutOfStockProductText($product, 1, $priceRequested);
         }
 
         $count = $sorted->count();
@@ -1208,10 +1280,12 @@ class WhatsAppConversation
             $stockCount = $activeBranches
                 ->filter(fn (Agencia $b) => $this->catalog->availability($item, $b, $quantity) === true)
                 ->count();
+            $outEverywhere = $stockCount === 0 && $this->isConfirmedOutOfStockEverywhere($item, $quantity, $activeBranches);
 
             $title = match (true) {
                 $stockCount > 1 => "✅ En {$stockCount} sucursales",
                 $stockCount === 1 => '✅ En 1 sucursal',
+                $outEverywhere => 'Sin stock por ahora',
                 default => 'Consultar stock',
             };
             $price = $this->catalog->pricingDetails($item)['precio_final_bs'] ?? null;

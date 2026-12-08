@@ -297,7 +297,7 @@ class WhatsAppAiDraft
 
         // 8. Stock truthfulness check
         if (($grounding['checked_stock'] ?? false) && !($grounding['any_stock'] ?? false)) {
-            if (preg_match_all('/\b(si\s+tenemos|tenemos\s+(?:en\s+)?stock|tenemos\s+disponible|contamos\s+con\s+(?:stock|disponibilidad|unidades)|hay\s+(?:en\s+)?stock)\b/', $ascii, $stockClaims, PREG_OFFSET_CAPTURE)) {
+            if (preg_match_all('/\b(si\s*,?\s*tenemos|si\s*,?\s*contamos\s+con|tenemos\s+(?:en\s+)?stock|tenemos\s+disponible|contamos\s+con\s+(?:stock|disponibilidad|unidades)|hay\s+(?:en\s+)?stock)\b/', $ascii, $stockClaims, PREG_OFFSET_CAPTURE)) {
                 foreach ($stockClaims[0] as [, $offset]) {
                     $prefix = substr($ascii, max(0, $offset - 80), min(80, $offset));
                     if (!preg_match('/\b(no|ni|tampoco|sin|(?:saber|confirmar\w*|asegurar\w*|decir\w*|indicar\w*|verificar\w*)\s+si)\b/', $prefix)) {

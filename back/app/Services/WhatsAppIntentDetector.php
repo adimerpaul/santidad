@@ -60,7 +60,7 @@ class WhatsAppIntentDetector
             'abierta' => '/\b(abiert[ao]s?|cerrad[ao]s?|atendiendo|atiend(?:e|en) (ahorita|ahora|todavia))\b/',
             'horario' => '/\b(horari[oa]s?|orari[oa]s?|a que hora|hasta que hora|atiend[ea]n?|atienes|atencion|abren?|cierran?|24\s*(?:horas?|hrs?|h)|todo el dia|dia y noche)\b/',
             'producto' => '/\b(productos?|medicamentos?|remedios?|farmacos?|marca|presentacion|protectores?|bloqueadores?|shampoo|shampu|cremas?|jabon|categoria|mas pequen[oa]|mas chic[oa]|preservativos?|condon(?:es)?|gasas?|vendas?|termometros?|jeringas?|panales)\b/',
-            'disponibilidad' => '/\b(tiene[ns]?|hay|venden?|manejan?|stock|disponib\w*|queda[n]?)\b/',
+            'disponibilidad' => '/\b(tiene[ns]?|tendra[ns]?|hay|venden?|manejan?|stock|disponib\w*|queda[n]?)\b/',
             'precio' => '/\b(precio|cuanto (vale|cuesta|sale|esta|es)|a cuanto|precios|costo|presupuesto|mas barat[oa]|mas economic[oa]|menos de)\b/',
             'pedido' => '/\b(hacer un pedido|quiero pedir|hacer una compra|quiero comprar|reserv(?:a|as|ar|o|amos|arlo|arla|arlos|arlas)?|apartar|apartado|separar(?:me|lo|la)?)\b/',
         ];
@@ -81,8 +81,8 @@ class WhatsAppIntentDetector
         }
         $branchOrPromoDetails = '(?:horari[oa]s?|direcci(?:on|ones)|ubicaci(?:on|ones)|sucur[sz]ales|promoci(?:on|ones)|promos?|ofertas?|descuentos?|rebajas?)';
         $asksForStock = preg_match('/\b(stock|disponib\w*)\b/', $text)
-            || (preg_match('/\btiene[ns]?\s+\w/', $text)
-                && !preg_match("/\b$branchOrPromoDetails\s+(?:vigentes?\s+|activas?\s+|hoy\s+)?tiene[ns]?\b|\btiene[ns]?\s+(?:alguna\s+|algun\s+)?$branchOrPromoDetails\b/", $text));
+            || (preg_match('/\b(?:tiene|tendra)[ns]?\s+\w/', $text)
+                && !preg_match("/\b$branchOrPromoDetails\s+(?:vigentes?\s+|activas?\s+|hoy\s+)?(?:tiene|tendra)[ns]?\b|\b(?:tiene|tendra)[ns]?\s+(?:alguna\s+|algun\s+)?$branchOrPromoDetails\b/", $text));
         if (array_intersect($found, ['cercana', 'abierta', 'horario', 'direccion', 'promociones'])
             && !array_intersect($found, ['producto', 'precio']) && !$asksForStock) {
             $found = array_diff($found, ['disponibilidad']);

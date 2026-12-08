@@ -3258,4 +3258,98 @@ class SupportCaseTest extends TestCase
             $this->assertNull($interactive);
         }
     }
+
+    public function test_out_of_stock_product_replies_cordially_without_dead_end_branch_menu(): void
+    {
+        config([
+            'services.whatsapp_webhook.bot_enabled' => true,
+            'services.whatsapp_webhook.access_token' => 'test-graph-token',
+            'services.whatsapp_webhook.catalog_price_channel' => 'physical',
+        ]);
+        Http::fake(['https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.out.vac']]], 200)]);
+
+        if (!Schema::hasColumn('products', 'cantidadSucursal2')) {
+            Schema::table('products', function (Blueprint $table) {
+                $table->integer('cantidadSucursal2')->default(0);
+            });
+        }
+
+        $vacutainerId = DB::table('products')->insertGetId([
+            'nombre' => 'TUBOS VACUTAINER DE VIDRIO DE 13 X 75MM-EDTA TAPA CELESTE 4.5 ML',
+            'marca' => 'BD',
+            'activo' => 'ACTIVO',
+            'whatsapp_classification' => 'non_regulated',
+            'precio' => 3.50,
+            'cantidadSucursal1' => 0,
+            'cantidadSucursal2' => 0,
+        ]);
+        $inStockId = DB::table('products')->insertGetId([
+            'nombre' => 'TUBOS VACUTAINER TAPA ROJA 5 ML',
+            'marca' => 'BD',
+            'activo' => 'ACTIVO',
+            'whatsapp_classification' => 'non_regulated',
+            'precio' => 3.00,
+            'cantidadSucursal1' => 12,
+            'cantidadSucursal2' => 0,
+        ]);
+
+        // Lista de múltiples opciones marca claramente "Sin stock por ahora" cuando tiene 0 en todas las sucursales
+        $conv = app(\App\Services\WhatsAppConversation::class);
+        $catalog = app(\App\Services\WhatsAppProductCatalog::class);
+        $choiceMenu = $conv->buildProductChoiceInteractive(collect([
+            $catalog->find($vacutainerId),
+            $catalog->find($inStockId),
+        ]));
+        $choiceRows = $choiceMenu['action']['sections'][0]['rows'];
+        $this->assertSame('Sin stock por ahora', $choiceRows[0]['title']);
+        $this->assertSame('✅ En 1 sucursal', $choiceRows[1]['title']);
+
+        // 1) Ruta webhook / determinística: producto único sin stock en ninguna sucursal
+        $sender = '59177700112';
+        $this->postWhatsAppText('wamid.vac.1', 'Disculpe tendrá tubo vacutainer celeste?', sender: $sender)->assertOk();
+
+        $reply = $this->lastBotText();
+        $this->assertStringContainsString('TUBOS VACUTAINER DE VIDRIO DE 13 X 75MM-EDTA TAPA CELESTE 4.5 ML', $reply);
+        $this->assertStringContainsString('sin stock disponible en nuestras sucursales', $reply);
+        $this->assertStringNotContainsString('Sí, contamos con', $reply);
+        $this->assertStringNotContainsString('¿En qué sucursal deseas consultar', $reply);
+
+        $case = SupportCase::latest('id')->firstOrFail();
+        $this->assertNull($case->whatsapp_context['pending'] ?? null);
+        $lastBotMsg = $case->messages()->where('author', 'bot')->latest('id')->firstOrFail();
+        $this->assertNull($lastBotMsg->payload['interactive'] ?? null);
+
+        // 2) Ruta IA (consultar_productos): sin menú de 7 sucursales, skip_ai_rewrite=true y guardrail anti "Sí, contamos con..."
+        $freshCase = (new SupportCase())->forceFill([
+            'customer_name' => 'Cliente IA',
+            'source' => 'whatsapp',
+            'status' => 'bot',
+            'mode' => 'auto',
+            'whatsapp_recipient' => '59177700113',
+        ]);
+        $freshCase->save();
+        $toolkit = app(\App\Services\WhatsAppAiToolkit::class);
+        $aiResult = $toolkit->run($freshCase, 'Disculpe tendrá tubo vacutainer celeste?', toolCalls: [
+            ['name' => 'consultar_productos', 'arguments' => ['busqueda' => 'tubo vacutainer celeste']],
+        ]);
+
+        $this->assertNull($aiResult['plan']['reply'][2] ?? null);
+        $this->assertTrue((bool) ($aiResult['plan']['skip_ai_rewrite'] ?? false));
+        $this->assertStringContainsString('sin stock disponible en nuestras sucursales', $aiResult['plan']['reply'][0]);
+        $this->assertTrue((bool) ($aiResult['tool_results']['consulta_productos']['agotado_en_todas_las_sucursales'] ?? false));
+        $this->assertSame([], $aiResult['tool_results']['consulta_productos']['sucursales_con_stock']);
+
+        $eval = \App\Services\WhatsAppAiDraft::evaluate(
+            ['skip_ai_rewrite' => false] + $aiResult['plan'],
+            'Sí, contamos con TUBOS VACUTAINER DE VIDRIO DE 13 X 75MM-EDTA TAPA CELESTE 4.5 ML. ¿Deseas otro dato?',
+            $aiResult['grounding']
+        );
+        $this->assertFalse($eval['ok']);
+        $this->assertSame('contradicts_stock_status', $eval['reason']);
+
+        // 3) Si en el siguiente turno el cliente pregunta el precio, responde el precio referencial sin trabarse
+        $this->travel(10)->seconds();
+        $this->postWhatsAppText('wamid.vac.2', '¿Y cuál es su precio?', sender: $sender)->assertOk();
+        $this->assertStringContainsString('Bs 3,50', $this->lastBotText());
+    }
 }

@@ -523,6 +523,29 @@ class WhatsAppAiToolkit
             $branchesWithStock = $branches
                 ->filter(fn (Agencia $b) => $this->catalog->availability($product, $b, $quantity) === true)
                 ->values();
+            $askedPromoOnProduct = in_array('promociones', $localIntents, true)
+                || (bool) preg_match('/\b(promoci(?:on|ones)|promos?|ofertas?|descuentos?|rebajas?)\b/', $normalizedRaw);
+
+            if ($branchesWithStock->isEmpty() && $this->conversation->isConfirmedOutOfStockEverywhere($product, $quantity, $branches)) {
+                $memory['pending'] = null;
+                $memory['branch_id'] = null;
+                $memory['branch_confirmed'] = false;
+                $memory['price_without_branch'] = true;
+                unset($memory['pending_availability'], $memory['pending_price'], $memory['pending_promo']);
+
+                return [
+                    'memory' => $memory,
+                    'indicator' => 'automatic',
+                    'text' => $this->conversation->formatOutOfStockProductText($product, $quantity, $priceAsked, $askedPromoOnProduct),
+                    'interactive' => null,
+                    'skip_ai_rewrite' => true,
+                    'products' => [$product->id],
+                    'product_image' => $this->catalog->imageUrl($product),
+                    'product_image_name' => $this->catalog->imageFilename($product),
+                    'intents' => $askedPromoOnProduct ? array_values(array_unique([...$intentsOut, 'promociones'])) : $intentsOut,
+                ];
+            }
+
             if ($askAllBranches) {
                 $sortedStock = WhatsAppBranchDirectory::sortBranches($branchesWithStock);
                 $only = $sortedStock->count() === 1 ? $sortedStock->first() : null;
@@ -543,8 +566,6 @@ class WhatsAppAiToolkit
                 ];
             }
 
-            $askedPromoOnProduct = in_array('promociones', $localIntents, true)
-                || (bool) preg_match('/\b(promoci(?:on|ones)|promos?|ofertas?|descuentos?|rebajas?)\b/', $normalizedRaw);
             $memory['pending'] = 'product_branch';
             $memory['pending_availability'] = true;
             $memory['pending_price'] = $priceAsked || $askedPromoOnProduct;
@@ -1052,7 +1073,8 @@ class WhatsAppAiToolkit
             'restriccion' => 'Informar solo precio, disponibilidad y sucursal. No describir usos, síntomas, dosis ni recomendar.',
         ] : [];
         $branch = !empty($ctx['branch_id']) ? $this->directory->active()->firstWhere('id', (int) $ctx['branch_id']) : null;
-        $branchesWithStockModels = $this->directory->active()
+        $activeBranches = $this->directory->active();
+        $branchesWithStockModels = $activeBranches
             ->filter(fn (Agencia $b) => $this->catalog->availability($product, $b, $quantity) === true)
             ->values();
         $availableBranches = $branchesWithStockModels
@@ -1061,6 +1083,34 @@ class WhatsAppAiToolkit
             ->all();
 
         if (!$branch) {
+            if ($branchesWithStockModels->isEmpty() && $this->conversation->isConfirmedOutOfStockEverywhere($product, $quantity, $activeBranches)) {
+                $pricingDetails = $priceAsked ? $this->catalog->pricingDetails($product) : null;
+                $firstBranch = $activeBranches->first();
+                $priceValue = $pricingDetails['precio_final_num'] ?? (($priceAsked && $firstBranch) ? $this->catalog->priceValue($product, $firstBranch) : null);
+                $priceFormatted = $pricingDetails['precio_final_bs'] ?? (($priceAsked && $firstBranch) ? $this->catalog->price($product, $firstBranch) : null);
+                $hasDiscount = !empty($pricingDetails['tiene_descuento']);
+
+                return $otcFlag + [
+                    'encontrado' => true,
+                    'producto' => $product->nombre,
+                    'marca' => $product->marca,
+                    'cantidad_consultada' => $quantity,
+                    'agotado_en_todas_las_sucursales' => true,
+                    'sucursales_con_stock' => [],
+                    'detalle_sucursales_con_stock' => [],
+                    'precio_solicitado' => $priceAsked,
+                    'precio_bs' => $priceFormatted,
+                    'precio_numerico' => $priceValue,
+                    'tiene_descuento' => $hasDiscount,
+                    'descuento_porcentaje' => $hasDiscount ? $pricingDetails['porcentaje'] : null,
+                    'precio_normal_bs' => $hasDiscount ? $pricingDetails['precio_normal_bs'] : null,
+                    'precio_normal_numerico' => $hasDiscount ? $pricingDetails['precio_normal_num'] : null,
+                    'requiere_aclaracion' => null,
+                    'menu_interactivo_adjunto' => false,
+                    'instruccion' => 'Informa cordialmente que por el momento *' . $product->nombre . '* se encuentra sin stock disponible en nuestras sucursales y pregunta si desea consultar otra presentación o algún otro producto. PROHIBIDO decir que sí contamos con el producto o invitar a elegir sucursal.',
+                ];
+            }
+
             $hasInteractive = $pending === 'product_branch' && !empty($plan['reply'][2]);
             if ($hasInteractive) {
                 return $otcFlag + [
@@ -1547,6 +1597,8 @@ class WhatsAppAiToolkit
                 }
                 if (array_key_exists('disponible_en_sucursal', $cp)) {
                     $parts[] = $cp['disponible_en_sucursal'] ? 'En stock' : 'Sin stock en sucursal';
+                } elseif (!empty($cp['agotado_en_todas_las_sucursales'])) {
+                    $parts[] = 'Sin stock disponible en sucursales';
                 } elseif (!empty($cp['sucursales_con_stock'])) {
                     $parts[] = 'Stock en: ' . implode(', ', $cp['sucursales_con_stock']);
                 }
