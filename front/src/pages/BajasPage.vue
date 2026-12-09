@@ -408,15 +408,36 @@
 
         <template v-slot:body-cell-estado="props">
           <q-td :props="props" class="text-center">
-            <q-chip
-              :color="props.row.estado === 'ABIERTO' ? 'green-1' : (props.row.estado === 'PENDIENTE' ? 'orange-1' : (props.row.estado === 'OBSERVADO' ? 'red-2' : 'grey-2'))"
-              :text-color="props.row.estado === 'ABIERTO' ? 'green-9' : (props.row.estado === 'PENDIENTE' ? 'orange-9' : (props.row.estado === 'OBSERVADO' ? 'red-10' : 'grey-8'))"
-              :icon="props.row.estado === 'ABIERTO' ? 'lock_open' : (props.row.estado === 'PENDIENTE' ? 'send' : (props.row.estado === 'OBSERVADO' ? 'warning' : 'lock'))"
-              size="sm"
-              class="text-weight-bold"
-            >
-              {{ props.row.estado }}
-            </q-chip>
+            <div class="column items-center q-gutter-y-xs">
+              <q-chip
+                :color="props.row.estado === 'ABIERTO' ? 'green-1' : (props.row.estado === 'PENDIENTE' ? 'orange-1' : (props.row.estado === 'OBSERVADO' ? 'red-2' : 'grey-2'))"
+                :text-color="props.row.estado === 'ABIERTO' ? 'green-9' : (props.row.estado === 'PENDIENTE' ? 'orange-9' : (props.row.estado === 'OBSERVADO' ? 'red-10' : 'grey-8'))"
+                :icon="props.row.estado === 'ABIERTO' ? 'lock_open' : (props.row.estado === 'PENDIENTE' ? 'send' : (props.row.estado === 'OBSERVADO' ? 'warning' : 'lock'))"
+                size="sm"
+                class="text-weight-bold q-ma-none"
+              >
+                {{ props.row.estado }}
+              </q-chip>
+              <div
+                v-if="isAdmin && tab === 'informes'"
+                class="physical-delivery-pill"
+                :class="{ 'physical-delivery-pill--checked': !!props.row.entregado_fisico }"
+              >
+                <q-checkbox
+                  :model-value="!!props.row.entregado_fisico"
+                  dense
+                  size="xs"
+                  color="positive"
+                  :disable="!!savingPhysicalDelivery[props.row.id]"
+                  label="Entregado en físico"
+                  @update:model-value="val => toggleEntregadoFisico(props.row, val)"
+                />
+                <q-spinner v-if="savingPhysicalDelivery[props.row.id]" color="positive" size="12px" class="q-ml-xs" />
+                <q-tooltip v-if="props.row.entregado_fisico && props.row.entregado_fisico_at">
+                  Entregado en físico: {{ formatDate(props.row.entregado_fisico_at) }}
+                </q-tooltip>
+              </div>
+            </div>
           </q-td>
         </template>
 
@@ -635,12 +656,7 @@ export default {
         { label: 'Informe de MOTIVOS SANITARIOS', value: 'MOTIVOS SANITARIOS' },
         { label: 'Otro (Ingresar manualmente)', value: 'OTROS' }
       ],
-      estadosReporteOptions: [
-        { label: 'Abierto', value: 'ABIERTO' },
-        { label: 'Pendiente', value: 'PENDIENTE' },
-        { label: 'Observado', value: 'OBSERVADO' },
-        { label: 'Revisado', value: 'REVISADO' }
-      ],
+      savingPhysicalDelivery: {},
       columns: [
         { name: 'id', align: 'left', label: 'ID', field: 'id', sortable: true },
         { name: 'agencia', align: 'left', label: 'Sucursal', field: row => row.agencia ? row.agencia.nombre : 'N/A', sortable: true },
@@ -730,6 +746,22 @@ export default {
     isAdmin () {
       return String(this.$store.user?.id) === '1'
     },
+    estadosReporteOptions () {
+      const base = [
+        { label: 'Abierto', value: 'ABIERTO' },
+        { label: 'Pendiente', value: 'PENDIENTE' },
+        { label: 'Observado', value: 'OBSERVADO' },
+        { label: 'Revisado', value: 'REVISADO' }
+      ]
+      if (this.isAdmin && this.tab === 'informes') {
+        return [
+          ...base,
+          { label: 'Entregado en físico', value: 'ENTREGADO_FISICO' },
+          { label: 'Sin entregar en físico', value: 'NO_ENTREGADO_FISICO' }
+        ]
+      }
+      return base
+    },
     mesesFiltro () {
       return [{ label: 'Todos los meses', value: null }, ...this.meses]
     },
@@ -756,6 +788,9 @@ export default {
           this.productos = []
           this.showPdfEditor = false
           if (this.tab === 'productos') this.tab = 'informes'
+          if (this.filter?.estado === 'ENTREGADO_FISICO' || this.filter?.estado === 'NO_ENTREGADO_FISICO') {
+            this.filter.estado = null
+          }
         }
         if (newUser && newUser.id) {
           this.applyUserSessionRules()
@@ -829,12 +864,54 @@ export default {
       if (row.estado === 'OBSERVADO') return 'bg-report-observado'
       return ''
     },
+    toggleEntregadoFisico (row, nuevoValor) {
+      if (!this.isAdmin || this.tab !== 'informes' || !row?.id) return
+      if (this.savingPhysicalDelivery[row.id]) return
+      const valorBool = !!nuevoValor
+      const previoValor = !!row.entregado_fisico
+      const previaFecha = row.entregado_fisico_at || null
+
+      row.entregado_fisico = valorBool
+      this.savingPhysicalDelivery = { ...this.savingPhysicalDelivery, [row.id]: true }
+
+      this.$axios.patch(`withdrawal-reports/${row.id}/physical-delivery`, {
+        entregado_fisico: valorBool
+      }).then(res => {
+        row.entregado_fisico = !!res.data?.entregado_fisico
+        row.entregado_fisico_at = res.data?.entregado_fisico_at || null
+        this.$q.notify({
+          color: 'positive',
+          icon: row.entregado_fisico ? 'inventory' : 'undo',
+          message: row.entregado_fisico
+            ? `Informe #${row.id} marcado como entregado en físico`
+            : `Se quitó la marca de entrega en físico del informe #${row.id}`,
+          timeout: 2000
+        })
+        if (this.filter?.estado === 'ENTREGADO_FISICO' || this.filter?.estado === 'NO_ENTREGADO_FISICO') {
+          this.getReports()
+        }
+      }).catch(err => {
+        row.entregado_fisico = previoValor
+        row.entregado_fisico_at = previaFecha
+        this.$q.notify({
+          color: 'negative',
+          message: err.response?.data?.message || 'No se pudo actualizar la entrega en físico'
+        })
+      }).finally(() => {
+        const next = { ...this.savingPhysicalDelivery }
+        delete next[row.id]
+        this.savingPhysicalDelivery = next
+      })
+    },
     fetchData () {
       if (!this.$store.user?.id) return
       if (!this.isAdmin && this.tab === 'productos') {
         this.tab = 'informes'
         this.productos = []
         this.showPdfEditor = false
+      }
+      if ((!this.isAdmin || this.tab !== 'informes') && (this.filter?.estado === 'ENTREGADO_FISICO' || this.filter?.estado === 'NO_ENTREGADO_FISICO')) {
+        this.filter.estado = null
       }
       this.pagination.page = 1
       this.paginationProductos.page = 1
@@ -1334,5 +1411,23 @@ export default {
 }
 .bg-report-observado {
   background-color: #ffe0b2 !important;
+}
+.physical-delivery-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px 2px 4px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background-color: #f8fafc;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.physical-delivery-pill--checked {
+  border-color: #86efac;
+  background-color: #ecfdf5;
+  color: #166534;
 }
 </style>

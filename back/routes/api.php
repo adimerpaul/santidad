@@ -238,6 +238,7 @@ Route::group(['middleware' => 'auth:sanctum'], function () {
     Route::post('/withdrawal-reports/{id}/close', [App\Http\Controllers\WithdrawalReportController::class, 'close']);
     Route::post('/withdrawal-reports/{id}/send', [App\Http\Controllers\WithdrawalReportController::class, 'send']);
     Route::post('/withdrawal-reports/{id}/reopen', [App\Http\Controllers\WithdrawalReportController::class, 'reopen']);
+    Route::patch('/withdrawal-reports/{id}/physical-delivery', [App\Http\Controllers\WithdrawalReportController::class, 'updatePhysicalDelivery'])->whereNumber('id');
     Route::post('/withdrawal-reports/{id}/items', [App\Http\Controllers\WithdrawalReportController::class, 'addItem']);
     Route::put('/withdrawal-reports/{id}/items/{itemId}', [App\Http\Controllers\WithdrawalReportController::class, 'updateItem']);
     Route::delete('/withdrawal-reports/{id}/items/{itemId}', [App\Http\Controllers\WithdrawalReportController::class, 'removeItem']);

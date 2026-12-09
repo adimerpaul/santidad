@@ -8,10 +8,17 @@ use App\Models\Product;
 use App\Models\Buy;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Carbon\Carbon;
 
 class WithdrawalReportController extends Controller
 {
+    private const MONTHLY_REPORT_TYPES = [
+        'VENCIMIENTO/DEVOLUCION',
+        'VENCIMIENTO',
+        'DEVOLUCION',
+        'VENCIDOS/DEVOLUCIONES',
+    ];
     public function index(Request $request)
     {
         $query = WithdrawalReport::with(['agencia', 'user', 'items.product', 'items.buy.proveedor', 'items.agencia', 'items.user']);
@@ -39,14 +46,28 @@ class WithdrawalReportController extends Controller
 
         if ($request->filled('tipo')) {
             if ($request->tipo === 'VENCIMIENTO/DEVOLUCION') {
-                $query->whereIn('tipo', ['VENCIMIENTO/DEVOLUCION', 'VENCIMIENTO', 'DEVOLUCION', 'VENCIDOS/DEVOLUCIONES']);
+                $query->whereIn('tipo', self::MONTHLY_REPORT_TYPES);
             } else {
                 $query->where('tipo', $request->tipo);
             }
         }
 
         if ($request->filled('estado')) {
-            $query->where('estado', $request->estado);
+            $isAdmin = (string) $user->id === '1';
+            if (in_array($request->estado, ['ENTREGADO_FISICO', 'NO_ENTREGADO_FISICO'], true)) {
+                abort_unless($isAdmin, 403, 'Solo el administrador puede filtrar por entrega en físico.');
+                if (Schema::hasColumn('withdrawal_reports', 'entregado_fisico')) {
+                    if ($request->estado === 'ENTREGADO_FISICO') {
+                        $query->where('entregado_fisico', true);
+                    } else {
+                        $query->where(function ($q) {
+                            $q->where('entregado_fisico', false)->orWhereNull('entregado_fisico');
+                        });
+                    }
+                }
+            } else {
+                $query->where('estado', $request->estado);
+            }
         }
 
         $rowsPerPage = $request->input('rowsPerPage', 20);
@@ -54,7 +75,12 @@ class WithdrawalReportController extends Controller
             $rowsPerPage = $query->count() ?: 20;
         }
 
-        return $query->orderBy('anio', 'desc')->orderBy('mes', 'desc')->paginate($rowsPerPage);
+        $paginator = $query->orderBy('anio', 'desc')->orderBy('mes', 'desc')->paginate($rowsPerPage);
+        if ((string) $user->id !== '1') {
+            $paginator->getCollection()->each->makeHidden(['entregado_fisico', 'entregado_fisico_at']);
+        }
+
+        return $paginator;
     }
 
     public function allItems(Request $request)
@@ -166,6 +192,10 @@ class WithdrawalReportController extends Controller
 
         if ($user->id !== 1 && $report->agencia_id !== $user->agencia_id) {
             return response()->json(['message' => 'No tiene permiso para ver este informe.'], 403);
+        }
+
+        if ((string) $user->id !== '1') {
+            $report->makeHidden(['entregado_fisico', 'entregado_fisico_at']);
         }
 
         return response()->json($report);
@@ -811,6 +841,41 @@ class WithdrawalReportController extends Controller
             'message' => 'Devolución de central actualizada con éxito.',
             'item' => $item->load('report.agencia', 'report.user', 'product', 'buy.proveedor', 'agencia')
         ]);
+    }
+
+    public function updatePhysicalDelivery(Request $request, $id)
+    {
+        abort_unless((string) $request->user()?->id === '1', 403, 'Solo el administrador puede registrar la entrega en físico.');
+
+        $data = $request->validate([
+            'entregado_fisico' => 'required|boolean',
+        ]);
+
+        if (!Schema::hasColumn('withdrawal_reports', 'entregado_fisico')) {
+            return response()->json([
+                'message' => 'Falta ejecutar la migración de base de datos (php artisan migrate) para guardar la entrega en físico.',
+            ], 500);
+        }
+
+        return DB::transaction(function () use ($id, $data) {
+            $report = WithdrawalReport::lockForUpdate()->findOrFail($id);
+            abort_unless(
+                in_array($report->tipo, self::MONTHLY_REPORT_TYPES, true),
+                422,
+                'La entrega en físico solo aplica a Informes Mensuales.'
+            );
+
+            $entregado = (bool) $data['entregado_fisico'];
+            $report->entregado_fisico = $entregado;
+            $report->entregado_fisico_at = $entregado ? Carbon::now() : null;
+            $report->save();
+
+            return response()->json([
+                'id' => $report->id,
+                'entregado_fisico' => (bool) $report->entregado_fisico,
+                'entregado_fisico_at' => $report->entregado_fisico_at?->toISOString(),
+            ])->header('Cache-Control', 'no-store');
+        });
     }
 }
 

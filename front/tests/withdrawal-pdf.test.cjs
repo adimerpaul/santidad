@@ -182,3 +182,49 @@ test('parent freezes all export filters before the editor opens', () => {
   assert.equal(s.productos.length, 0)
   assert.equal(reports, 1)
 })
+
+test('physical delivery checkbox and filter options are exposed only to admin on monthly reports', async () => {
+  const parentSource = fs.readFileSync(path.join(root, 'src/pages/BajasPage.vue'), 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '').replace('export default', 'module.exports =')
+  const parentCtx = { module: { exports: {} }, WithdrawalPdfEditor: {}, localStorage: { setItem () {} }, ...helpers }
+  vm.createContext(parentCtx); vm.runInContext(parentSource, parentCtx)
+  const parent = parentCtx.module.exports
+
+  const adminMonthly = { isAdmin: true, tab: 'informes' }
+  const adminInv = { isAdmin: true, tab: 'inventario' }
+  const branchMonthly = { isAdmin: false, tab: 'informes' }
+
+  assert.equal(parent.computed.estadosReporteOptions.call(adminMonthly).some(o => o.value === 'ENTREGADO_FISICO'), true)
+  assert.equal(parent.computed.estadosReporteOptions.call(adminInv).some(o => o.value === 'ENTREGADO_FISICO'), false)
+  assert.equal(parent.computed.estadosReporteOptions.call(branchMonthly).some(o => o.value === 'ENTREGADO_FISICO'), false)
+
+  const patches = []
+  const row = { id: 467, entregado_fisico: false, entregado_fisico_at: null }
+  const vmState = {
+    isAdmin: false,
+    tab: 'informes',
+    savingPhysicalDelivery: {},
+    filter: { estado: null },
+    $q: { notify () {} },
+    $axios: {
+      patch (url, body) {
+        patches.push({ url, body })
+        return Promise.resolve({ data: { id: 467, entregado_fisico: body.entregado_fisico, entregado_fisico_at: '2026-12-09T20:00:00Z' } })
+      }
+    }
+  }
+
+  // Non-admin cannot trigger patch
+  parent.methods.toggleEntregadoFisico.call(vmState, row, true)
+  assert.equal(patches.length, 0)
+  assert.equal(row.entregado_fisico, false)
+
+  // Admin on monthly tab triggers patch and updates row
+  vmState.isAdmin = true
+  parent.methods.toggleEntregadoFisico.call(vmState, row, true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(patches.length, 1)
+  assert.equal(patches[0].url, 'withdrawal-reports/467/physical-delivery')
+  assert.equal(patches[0].body.entregado_fisico, true)
+  assert.equal(row.entregado_fisico, true)
+  assert.equal(vmState.savingPhysicalDelivery[467], undefined)
+})

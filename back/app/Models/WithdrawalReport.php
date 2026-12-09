@@ -19,6 +19,11 @@ class WithdrawalReport extends Model
         'observaciones',
     ];
 
+    protected $casts = [
+        'entregado_fisico' => 'boolean',
+        'entregado_fisico_at' => 'datetime',
+    ];
+
     public function agencia()
     {
         return $this->belongsTo(Agencia::class);
