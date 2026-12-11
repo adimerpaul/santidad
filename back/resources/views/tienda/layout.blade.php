@@ -132,7 +132,7 @@
       <ul>
         <li class="ico"><i class="ph-duotone ph-map-pin"></i>Oruro, Bolivia</li>
         <li class="ico"><i class="ph-duotone ph-clock"></i>Lun–Dom: 08:00–22:00 · Sucursal 1: 24 h</li>
-        <li class="ico"><i class="ph-duotone ph-phone"></i><a href="tel:+{{ $wa }}" style="white-space:nowrap">+591 72319869</a></li>
+        <li class="ico"><i class="ph-duotone ph-phone"></i><a href="tel:+{{ $wa }}" style="white-space:nowrap">{{ T::centralWhatsAppDisplay() }}</a></li>
         <li class="ico"><i class="ph-duotone ph-envelope"></i><a class="ftr-email" href="mailto:farmaciasantidaddivinacentral@gmail.com">farmaciasantidaddivinacentral@gmail.com</a></li>
       </ul>
       <form data-news class="ftr-news">

@@ -12,7 +12,7 @@ class BranchWhatsappTest extends TestCase
     {
         config([
             'cache.default' => 'array',
-            'services.whatsapp_webhook.central_number' => '59172319869',
+            'services.whatsapp_webhook.central_number' => '59178882352',
         ]);
         Cache::put('tienda_web_agencias', [[
             'id' => 1, 'nombre' => 'Sucursal prueba', 'direccion' => 'Oruro',
@@ -22,9 +22,9 @@ class BranchWhatsappTest extends TestCase
 
         $branches = app(TiendaWebService::class)->sucursales();
         $branch = $branches->first();
-        $this->assertSame('59172319869', $branch->whatsapp);
+        $this->assertSame('59178882352', $branch->whatsapp);
         $this->assertSame(
-            'https://wa.me/59172319869?text=' . rawurlencode('Hola, deseo realizar una consulta en la sucursal Sucursal prueba: '),
+            'https://wa.me/59178882352?text=' . rawurlencode('Hola, deseo realizar una consulta en la sucursal Sucursal prueba: '),
             $branch->whatsappHref
         );
         $this->assertNull($branch->whatsappTurno2Href);

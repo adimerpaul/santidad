@@ -2186,7 +2186,7 @@ class SupportCaseTest extends TestCase
     public function test_unified_whatsapp_orders_branch_consultations_and_admin_only_general_inbox(): void
     {
         $this->enableBot();
-        config(['services.whatsapp_webhook.central_number' => '59172319869']);
+        config(['services.whatsapp_webhook.central_number' => '59178882352']);
         Schema::table('products', function (Blueprint $table) {
             $table->integer('cantidadSucursal2')->nullable();
         });
@@ -2374,14 +2374,14 @@ class SupportCaseTest extends TestCase
 
         // 6. APIs públicas (/api/sucursales y /api/app/config) exponen el WhatsApp central y URL de consulta por sucursal
         $sucRes = $this->getJson('/api/sucursales')->assertOk();
-        $this->assertSame('59172319869', $sucRes->json('0.whatsapp'));
+        $this->assertSame('59178882352', $sucRes->json('0.whatsapp'));
         $this->assertNull($sucRes->json('0.whatsapp_turno_2'));
-        $this->assertStringStartsWith('https://wa.me/59172319869?text=', (string) $sucRes->json('0.whatsapp_consulta_url'));
+        $this->assertStringStartsWith('https://wa.me/59178882352?text=', (string) $sucRes->json('0.whatsapp_consulta_url'));
 
         $appCfg = $this->getJson('/api/app/config')->assertOk();
-        $this->assertSame('59172319869', $appCfg->json('whatsapp_central'));
-        $this->assertSame('59172319869', $appCfg->json('sucursales.0.whatsapp'));
-        $this->assertStringStartsWith('https://wa.me/59172319869?text=', (string) $appCfg->json('sucursales.0.whatsapp_consulta_url'));
+        $this->assertSame('59178882352', $appCfg->json('whatsapp_central'));
+        $this->assertSame('59178882352', $appCfg->json('sucursales.0.whatsapp'));
+        $this->assertStringStartsWith('https://wa.me/59178882352?text=', (string) $appCfg->json('sucursales.0.whatsapp_consulta_url'));
 
         // 7. Nombres reales de producción ordenados exactamente como pidió el negocio y con dirección completa (<=72 chars)
         $shuffledInput = collect([

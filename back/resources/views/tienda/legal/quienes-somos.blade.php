@@ -51,7 +51,7 @@
     ['id' => 'contacto', 'titulo' => '¿Quieres saber más?', 'icono' => 'headset', 'html' => '
       <div class="qs-cta">
         <a class="btn btn-primary" href="' . route('tienda.sucursales') . '"><i class="ph-duotone ph-storefront"></i>Ver Sucursales</a>
-        <a class="btn btn-white" style="box-shadow:var(--shadow-card)" href="https://wa.me/' . \App\Services\TiendaWebService::WHATSAPP . '" target="_blank" rel="noopener"><i class="ph-duotone ph-whatsapp-logo"></i>Escríbenos por WhatsApp</a>
+        <a class="btn btn-white" style="box-shadow:var(--shadow-card)" href="https://wa.me/' . \App\Services\TiendaWebService::centralWhatsApp() . '" target="_blank" rel="noopener"><i class="ph-duotone ph-whatsapp-logo"></i>Escríbenos por WhatsApp</a>
       </div>'],
   ],
 ])

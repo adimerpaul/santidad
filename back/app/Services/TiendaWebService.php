@@ -19,7 +19,7 @@ use Illuminate\Support\Str;
  */
 class TiendaWebService
 {
-    public const WHATSAPP = '59172319869';
+    public const WHATSAPP = '59178882352';
 
     public static function centralWhatsApp(): string
     {
@@ -29,6 +29,15 @@ class TiendaWebService
         }
 
         return strlen($configured) === 8 ? '591' . $configured : $configured;
+    }
+
+    public static function centralWhatsAppDisplay(): string
+    {
+        $wa = self::centralWhatsApp();
+
+        return (strlen($wa) === 11 && str_starts_with($wa, '591'))
+            ? '+591 ' . substr($wa, 3)
+            : '+' . $wa;
     }
 
     public static function branchConsultationText(string $branchName): string

@@ -47,7 +47,7 @@ return [
     ],
 
     'whatsapp_webhook' => [
-        'central_number' => env('WHATSAPP_CENTRAL_NUMBER', '59172319869'),
+        'central_number' => env('WHATSAPP_CENTRAL_NUMBER', '59178882352'),
         'verify_token' => env('WHATSAPP_VERIFY_TOKEN'),
         'app_secret' => env('WHATSAPP_APP_SECRET'),
         'test_phone_number_id' => env('WHATSAPP_TEST_PHONE_NUMBER_ID'),
