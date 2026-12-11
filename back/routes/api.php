@@ -27,6 +27,7 @@ use App\Http\Controllers\AppMovilController;
 use App\Http\Controllers\DeliveryController;
 use App\Http\Controllers\CashClosureController;
 use App\Http\Controllers\PromotionController;
+use App\Http\Controllers\MessengerWebhookController;
 use App\Http\Controllers\WhatsAppTestWebhookController;
 
 /*
@@ -47,6 +48,7 @@ Route::get('distribuidoras-list', [ProductController::class, 'getDistribuidoras'
 
 
 // --- Público / pre-auth ---
+Route::get('webhooks/messenger', [MessengerWebhookController::class, 'verify']);
 Route::get('webhooks/whatsapp', [WhatsAppTestWebhookController::class, 'verify']);
 Route::post('webhooks/whatsapp', [WhatsAppTestWebhookController::class, 'receive']);
 Route::get('support/cases/{caseId}/messages/{messageId}/media', [\App\Http\Controllers\SupportCaseController::class, 'streamMedia'])

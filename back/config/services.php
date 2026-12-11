@@ -46,6 +46,10 @@ return [
         'secret' => env('SUPPORT_SOCKET_SECRET'),
     ],
 
+    'messenger_webhook' => [
+        'verify_token' => env('MESSENGER_VERIFY_TOKEN'),
+    ],
+
     'whatsapp_webhook' => [
         'central_number' => env('WHATSAPP_CENTRAL_NUMBER', '59178882352'),
         'verify_token' => env('WHATSAPP_VERIFY_TOKEN'),
