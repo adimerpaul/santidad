@@ -136,7 +136,7 @@
               <q-btn round dense flat class="social" icon="fa-brands fa-facebook" href="https://www.facebook.com/profile.php?id=61562087074524" target="_blank" />
               <q-btn round dense flat class="social" icon="fa-brands fa-instagram" href=" https://www.instagram.com/farmacias_santidad_divina/?igsh=emI5NGl6ODNvejJu/" target="_blank" />
               <q-btn round dense flat class="social" icon="fa-brands fa-tiktok" href="https://www.tiktok.com/@santidad_divina/" target="_blank" />
-              <q-btn round dense flat class="social" icon="fa-brands fa-whatsapp" href="https://wa.me/59172319869" target="_blank" />
+              <q-btn round dense flat class="social" icon="fa-brands fa-whatsapp" :href="'https://wa.me/' + centralWhatsApp" target="_blank" />
             </div>
           </div>
 
@@ -146,7 +146,7 @@
             <div class="links">
               <router-link class="link" to="/">Inicio</router-link>
               <router-link class="link" to="/sucursales">Sucursales</router-link>
-              <a class="link" href="tel:+59172319869">Llámanos</a>
+              <a class="link" :href="'tel:+' + centralWhatsApp">Llámanos</a>
               <a class="link" href="mailto:contacto@santidad.com">farmaciasantidaddivinacentral@gmail.com</a>
             </div>
           </div>
@@ -173,7 +173,7 @@
                 <q-icon name="schedule" size="20px" /><span>Lun-Dom: 08:00–10:00</span>
               </div>
               <div class="row items-center q-gutter-x-sm">
-                <q-icon name="phone" size="20px" /><a class="link" href="tel:+59172319869">+591 72319869</a>
+                <q-icon name="phone" size="20px" /><a class="link" :href="'tel:+' + centralWhatsApp">{{ centralWhatsAppLabel }}</a>
               </div>
             </div>
             <!-- Newsletter -->
@@ -466,6 +466,13 @@ export default defineComponent({
     roundingAdjustmentLabel () {
       const adjustment = Number(this.roundingAdjustment)
       return `${adjustment > 0 ? '+' : ''}${formatMoney(adjustment)}`
+    },
+    centralWhatsApp () {
+      return String(this.sucursales?.[0]?.whatsapp_central || '59178882352').replace(/\D/g, '') || '59178882352'
+    },
+    centralWhatsAppLabel () {
+      const wa = this.centralWhatsApp
+      return wa.length === 11 && wa.startsWith('591') ? `+591 ${wa.slice(3)}` : `+${wa}`
     }
   },
   mounted () {
@@ -695,7 +702,7 @@ export default defineComponent({
       mensaje += `💳 *TOTAL: Bs. ${this.formatTotal(totalPedido)}*\n\n`
       mensaje += 'Por favor, confirmen mi pedido. ¡Gracias! 😊'
 
-      const centralWa = String(this.sucursales?.[0]?.whatsapp_central || '59172319869').replace(/\D/g, '') || '59172319869'
+      const centralWa = this.centralWhatsApp
       const wa = `https://wa.me/${centralWa}?text=${encodeURIComponent(mensaje)}`
       window.open(wa, '_blank')
     },

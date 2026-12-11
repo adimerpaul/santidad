@@ -122,7 +122,7 @@
         <div class="pp-actions">
           <q-btn color="primary" no-caps icon="store" label="Ver Sucursales" @click="navigateTo('/sucursales')" />
           <q-btn outline color="primary" no-caps icon="chat" label="Escríbenos por WhatsApp"
-                 type="a" href="https://wa.me/59172319869" target="_blank" />
+                 type="a" href="https://wa.me/59178882352" target="_blank" />
         </div>
       </q-card>
     </section>

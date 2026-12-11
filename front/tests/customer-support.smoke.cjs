@@ -299,6 +299,22 @@ async function main () {
     await aiPanel.getByRole('button', { name: 'Cerrar', exact: true }).click()
     await aiPanel.waitFor({ state: 'hidden' })
     await page.locator('.conversation-item').filter({ hasText: 'Cliente web' }).click()
+    await page.getByRole('button', { name: 'Enviar por WhatsApp', exact: true }).waitFor()
+    const messengerMessage = { id: 30, author: 'customer', text: 'Foto por Messenger', images: ['/logo.png'], at: new Date().toISOString() }
+    Object.assign(supportCase, { source: 'messenger', customer_phone: null, preview: messengerMessage })
+    supportCase.messages.push(messengerMessage)
+    const { messages: messengerMessages, ...messengerCase } = supportCase
+    await page.evaluate(change => {
+      window.fixtureSocket.emit('support_messages', [change.id], { changes: [change] })
+    }, { id: messengerCase.id, case: messengerCase, messages: [messengerMessages.at(-1)] })
+    await page.locator('.conversation-item').getByText('Messenger', { exact: true }).waitFor()
+    const photo = page.getByRole('img', { name: 'Imagen enviada por Messenger' })
+    await photo.waitFor()
+    await photo.click()
+    await page.getByRole('img', { name: 'Vista ampliada' }).waitFor()
+    await page.getByRole('button', { name: 'Cerrar imagen' }).click()
+    await page.getByRole('button', { name: 'Respuesta', exact: true }).click()
+    assert.equal(await page.getByRole('textbox', { name: 'Escribir respuesta', exact: true }).isDisabled(), true)
     const deleteButton = page.getByRole('button', { name: 'Eliminar chat', exact: true })
     await deleteButton.click()
     const deleteDialog = page.getByRole('dialog').filter({ hasText: 'Esta acción es permanente.' })

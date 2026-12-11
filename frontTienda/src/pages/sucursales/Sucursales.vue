@@ -56,7 +56,7 @@
                     <div class="q-mt-sm q-gutter-sm">
                       <q-btn
                         v-if="sucursal.whatsapp_consulta_url || sucursal.whatsapp"
-                        :href="sucursal.whatsapp_consulta_url || ('https://wa.me/' + (String(sucursal.whatsapp || '59172319869').replace(/\D/g, '') || '59172319869') + '?text=' + encodeURIComponent('Hola, deseo realizar una consulta en la sucursal ' + sucursal.nombre + ': '))"
+                        :href="sucursal.whatsapp_consulta_url || ('https://wa.me/' + (String(sucursal.whatsapp || '59178882352').replace(/\D/g, '') || '59178882352') + '?text=' + encodeURIComponent('Hola, deseo realizar una consulta en la sucursal ' + sucursal.nombre + ': '))"
                         target="_blank"
                         color="green-7"
                         icon="fab fa-whatsapp"
@@ -126,7 +126,7 @@
                         <div class="q-mt-xs q-gutter-xs">
                           <a
                             v-if="sucursal.whatsapp_consulta_url || sucursal.whatsapp"
-                            :href="sucursal.whatsapp_consulta_url || ('https://wa.me/' + (String(sucursal.whatsapp || '59172319869').replace(/\D/g, '') || '59172319869') + '?text=' + encodeURIComponent('Hola, deseo realizar una consulta en la sucursal ' + sucursal.nombre + ': '))"
+                            :href="sucursal.whatsapp_consulta_url || ('https://wa.me/' + (String(sucursal.whatsapp || '59178882352').replace(/\D/g, '') || '59178882352') + '?text=' + encodeURIComponent('Hola, deseo realizar una consulta en la sucursal ' + sucursal.nombre + ': '))"
                             target="_blank"
                             class="popup-btn whatsapp"
                           >Consultar por WhatsApp</a>

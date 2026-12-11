@@ -85,6 +85,7 @@ trait PresentsSupportInbox
             'image' => $payload['image'] ?? null,
             'interactive' => $payload['interactive'] ?? null,
             'media' => $media,
+            'images' => $payload['messenger_images'] ?? [],
         ];
     }
 

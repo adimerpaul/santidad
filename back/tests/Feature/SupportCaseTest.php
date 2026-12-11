@@ -66,6 +66,7 @@ class SupportCaseTest extends TestCase
             '2026_11_24_000001_create_whatsapp_ai_control_tables.php',
             '2026_11_24_000002_create_whatsapp_ai_events.php',
             '2026_11_30_000001_add_payload_to_support_messages.php',
+            '2026_12_11_000001_add_messenger_to_support_inbox.php',
         ] as $file) {
             (require database_path('migrations/' . $file))->up();
         }
@@ -206,6 +207,68 @@ class SupportCaseTest extends TestCase
         Http::assertSent(fn ($request) => data_get($request['updates'], 'branch:2.changes.0') === [
             'id' => $id, 'case' => null, 'messages' => [],
         ] && data_get($request['updates'], 'branch:1.changes.0.case.branch_id') === 1);
+    }
+
+    public function test_messenger_receives_text_and_images_once_and_notifies_the_inbox(): void
+    {
+        config([
+            'services.messenger_webhook.app_secret' => 'test-messenger-secret',
+            'services.messenger_webhook.page_id' => '123456789',
+            'services.support_realtime' => ['url' => 'http://socket.test', 'secret' => 'support-test-secret'],
+        ]);
+        Http::fake(['http://socket.test/support/notify' => Http::response()]);
+        $image = 'https://lookaside.fbsbx.com/platform/cdn/test.png';
+        $secondImage = 'https://scontent.xx.fbcdn.net/test.png';
+        $messages = [
+            ['mid' => 'm_first', 'text' => '¿Dónde queda la farmacia?'],
+            ['mid' => 'm_photo', 'attachments' => [
+                ['type' => 'image', 'payload' => ['url' => $image]],
+                ['type' => 'image', 'payload' => ['url' => $secondImage]],
+                ['type' => 'image', 'payload' => ['url' => 'https://fbcdn.net.example.test/not-meta.png']],
+            ]],
+            ['mid' => 'm_echo', 'text' => 'Saludo automático', 'is_echo' => true],
+        ];
+
+        $this->postMessengerMessages($messages, 'test-messenger-secret')->assertOk()->assertContent('EVENT_RECEIVED');
+        $this->postMessengerMessages([$messages[1]], 'test-messenger-secret')->assertOk();
+        $this->postMessengerMessages($messages, 'test-messenger-secret', '999999999')->assertOk();
+        $this->postMessengerMessages([['mid' => 'm_bad', 'text' => 'Rechazado']], 'wrong')->assertForbidden();
+
+        $this->assertDatabaseCount('support_cases', 1);
+        $this->assertDatabaseCount('support_messages', 2);
+        $case = SupportCase::firstOrFail();
+        $this->assertSame('987654321', $case->messenger_recipient);
+        $this->assertNotSame('987654321', $case->getRawOriginal('messenger_recipient'));
+        $this->assertNull($case->whatsapp_recipient);
+
+        $this->authenticate(1);
+        $this->getJson("/api/support/cases/{$case->id}")->assertOk()
+            ->assertJsonPath('source', 'messenger')
+            ->assertJsonPath('messages.0.text', '¿Dónde queda la farmacia?')
+            ->assertJsonPath('messages.1.text', 'Imagen adjunta')
+            ->assertJsonPath('messages.1.images', [$image, $secondImage]);
+        $this->authenticate(3);
+        $this->getJson("/api/support/cases/{$case->id}")->assertNotFound();
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request->url() === 'http://socket.test/support/notify'
+            && data_get($request['updates'], 'admins.changes.0.messages.1.images') === [$image, $secondImage]);
+    }
+
+    private function postMessengerMessages(array $messages, string $secret, string $pageId = '123456789')
+    {
+        $body = json_encode(['object' => 'page', 'entry' => [[
+            'id' => $pageId,
+            'messaging' => array_map(fn ($message) => [
+                'sender' => ['id' => '987654321'],
+                'recipient' => ['id' => $pageId],
+                'message' => $message,
+            ], $messages),
+        ]]], JSON_THROW_ON_ERROR);
+
+        return $this->call('POST', '/api/webhooks/messenger', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_HUB_SIGNATURE_256' => 'sha256=' . hash_hmac('sha256', $body, $secret),
+        ], $body);
     }
 
     public function test_whatsapp_reply_uses_test_number_once_and_requires_the_assigned_branch_and_recent_text(): void

@@ -47,7 +47,7 @@ String whatsappCentralNumero([String? desdeApi]) {
   final apiLimpio = numeroWhatsApp(desdeApi ?? '');
   if (apiLimpio.isNotEmpty) return apiLimpio;
   final envLimpio = numeroWhatsApp(dotenv.env['WHATSAPP'] ?? '');
-  return envLimpio.isNotEmpty ? envLimpio : '59172319869';
+  return envLimpio.isNotEmpty ? envLimpio : '59178882352';
 }
 
 /// Mensaje prellenado para consultar directamente a una sucursal específica.

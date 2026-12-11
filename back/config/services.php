@@ -48,6 +48,8 @@ return [
 
     'messenger_webhook' => [
         'verify_token' => env('MESSENGER_VERIFY_TOKEN'),
+        'app_secret' => env('MESSENGER_APP_SECRET'),
+        'page_id' => env('MESSENGER_PAGE_ID'),
     ],
 
     'whatsapp_webhook' => [

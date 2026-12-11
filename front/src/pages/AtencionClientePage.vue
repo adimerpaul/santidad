@@ -237,7 +237,7 @@
               @click="claimAsAdmin"
             />
             <q-btn
-              v-if="selected.status !== 'resolved' && (demo || isAdmin || selected.mode === 'bot' || selected.branch_id)"
+              v-if="!receivesMessenger && selected.status !== 'resolved' && (demo || isAdmin || selected.mode === 'bot' || selected.branch_id)"
               unelevated
               no-caps
               dense
@@ -427,6 +427,29 @@
                     @error="hiddenImages[message.id] = true"
                   >
                   <span class="bubble-zoom-hint"><q-icon name="zoom_in" size="14px" /></span>
+                </div>
+                <div v-for="(url, index) in message.images" :key="index" class="bubble-media-box">
+                  <div
+                    v-if="!hiddenImages[`messenger:${message.id}:${index}`]"
+                    class="bubble-image-wrap customer-media-wrap"
+                    role="button"
+                    tabindex="0"
+                    aria-label="Ampliar imagen de Messenger"
+                    @click="zoomedImage = url"
+                    @keydown.enter.prevent="zoomedImage = url"
+                    @keydown.space.prevent="zoomedImage = url"
+                  >
+                    <img
+                      :src="url"
+                      alt="Imagen enviada por Messenger"
+                      class="bubble-image customer-media-img"
+                      loading="lazy"
+                      referrerpolicy="no-referrer"
+                      @error="hiddenImages[`messenger:${message.id}:${index}`] = true"
+                    >
+                    <span class="bubble-zoom-hint"><q-icon name="zoom_in" size="14px" /> Ampliar</span>
+                  </div>
+                  <small v-else>Imagen no disponible</small>
                 </div>
                 <div v-if="message.media?.url" class="bubble-media-box">
                   <div
@@ -716,11 +739,11 @@
             label="Abrir original"
             :href="zoomedImage"
             target="_blank"
-            rel="noopener"
+            rel="noopener noreferrer"
           />
           <q-btn flat round dense icon="close" color="grey-9" v-close-popup aria-label="Cerrar imagen" />
         </div>
-        <img v-if="zoomedImage" :src="zoomedImage" alt="Vista ampliada" class="zoom-dialog-img">
+        <img v-if="zoomedImage" :src="zoomedImage" alt="Vista ampliada" class="zoom-dialog-img" referrerpolicy="no-referrer">
       </q-card>
     </q-dialog>
   </q-page>
@@ -817,7 +840,8 @@ const sources = {
   web: { label: 'Página web', short: 'Web', icon: 'language' },
   app: { label: 'Aplicación móvil', short: 'APK', icon: 'smartphone' },
   direct: { label: 'Consulta directa', short: 'Directa', icon: 'chat' },
-  whatsapp: { label: 'WhatsApp', short: 'WhatsApp', icon: 'chat' }
+  whatsapp: { label: 'WhatsApp', short: 'WhatsApp', icon: 'chat' },
+  messenger: { label: 'Messenger', short: 'Messenger', icon: 'chat_bubble_outline' }
 }
 
 function chatTone (chat) {
@@ -924,10 +948,12 @@ function messageStatus (message) {
 
 const draftKey = computed(() => `${selectedId.value}:${composeKind.value}`)
 const draft = computed({ get: () => drafts.value[draftKey.value] || '', set: value => { drafts.value[draftKey.value] = value } })
+const receivesMessenger = computed(() => selected.value?.source === 'messenger')
 const needsAdminClaim = computed(() => !demo.value && isAdmin.value && !selected.value?.branch_id &&
   selected.value?.status === 'pending' && selected.value?.mode === 'manual')
 const canCompose = computed(() => !busy.value && selected.value && selected.value.status !== 'resolved' &&
-  (composeKind.value === 'note' || (selected.value.mode === 'manual' && (demo.value || isAdmin.value || Boolean(selected.value.branch_id)))))
+  (composeKind.value === 'note' || (!receivesMessenger.value && selected.value.mode === 'manual' &&
+    (demo.value || isAdmin.value || Boolean(selected.value.branch_id)))))
 
 const modeBarClass = computed(() => {
   if (selected.value?.status === 'resolved') return 'mode-resolved'
@@ -966,6 +992,7 @@ const assistantIndicator = computed(() => {
 
 const modeHint = computed(() => {
   if (selected.value?.status === 'resolved') return 'Reabre el caso si necesitas continuar.'
+  if (receivesMessenger.value) return 'Revisa los mensajes y las fotos de Messenger. El envío de respuestas está pendiente.'
   if (selected.value?.bot_handoff_reason) return selected.value.bot_handoff_reason
   if (selected.value?.mode === 'bot' && selected.value.bot_enabled) return 'Responde automáticamente. Pulsa «Atender yo» para intervenir.'
   if (!demo.value && !selected.value?.branch_id && selected.value?.status === 'pending') return 'Puedes responder directo como Admin o designar una sucursal.'
@@ -977,6 +1004,7 @@ const modeHint = computed(() => {
 const placeholder = computed(() => {
   if (selected.value?.status === 'resolved') return 'Reabre la atención para escribir…'
   if (composeKind.value === 'note') return 'Escribe una nota interna para el equipo… (Ctrl + Enter)'
+  if (receivesMessenger.value) return 'El envío de respuestas por Messenger está pendiente.'
   if (!demo.value && !selected.value?.branch_id && !isAdmin.value) return 'Primero designa una sucursal arriba para habilitar la respuesta…'
   if (selected.value?.mode === 'bot') return 'Pulsa «Atender yo» arriba para escribir al cliente…'
   if (!demo.value && !selected.value?.branch_id && isAdmin.value) return 'Escribe tu respuesta como Administrador (o designa una sucursal arriba)…'
@@ -1830,6 +1858,7 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 
 .tag-order { background: #ccfbf1; color: #0f766e; border: 1px solid #99f6e4; }
 .tag-source-whatsapp { background: #ecfdf5; color: #15803d; }
+.tag-source-messenger { background: #e0f2fe; color: #075985; }
 .tag-source-web { background: #e0e7ff; color: #4338ca; }
 .tag-source-app { background: #fae8ff; color: #a21caf; }
 .tag-source-direct { background: #f1f5f9; color: #475569; }

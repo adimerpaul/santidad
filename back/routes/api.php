@@ -49,6 +49,8 @@ Route::get('distribuidoras-list', [ProductController::class, 'getDistribuidoras'
 
 // --- Público / pre-auth ---
 Route::get('webhooks/messenger', [MessengerWebhookController::class, 'verify']);
+Route::post('webhooks/messenger', [MessengerWebhookController::class, 'receive'])
+    ->middleware(\App\Http\Middleware\PublishSupportChanges::class);
 Route::get('webhooks/whatsapp', [WhatsAppTestWebhookController::class, 'verify']);
 Route::post('webhooks/whatsapp', [WhatsAppTestWebhookController::class, 'receive']);
 Route::get('support/cases/{caseId}/messages/{messageId}/media', [\App\Http\Controllers\SupportCaseController::class, 'streamMedia'])

@@ -551,7 +551,7 @@ export default {
           url: SITE,
           logo: `${SITE}/images/logo.png`,
           image: `${SITE}/images/logo.png`,
-          telephone: '+59172319869',
+          telephone: '+59178882352',
           address: {
             '@type': 'PostalAddress',
             addressLocality: 'Oruro',
@@ -560,7 +560,7 @@ export default {
           },
           department: departments,
           sameAs: [
-            'https://wa.me/59172319869'
+            'https://wa.me/59178882352'
           ]
         })
       }
@@ -903,7 +903,8 @@ export default {
       if (!ok) return
       const subtotal = roundCurrency(Number(product.precio) * cantidad)
       const text = `Deseo comprar ${cantidad} ${product.nombre} a Bs. ${formatCurrency(product.precio)} c/u. Total Bs. ${formatPayable(subtotal)}`
-      window.open(`https://wa.me/59172319869?text=${encodeURIComponent(text)}`)
+      const centralWa = String(this.sucursales?.[0]?.whatsapp_central || '59178882352').replace(/\D/g, '') || '59178882352'
+      window.open(`https://wa.me/${centralWa}?text=${encodeURIComponent(text)}`)
     },
     async checkStockBeforeAdd (cant) {
       const stock = this.availableStock
