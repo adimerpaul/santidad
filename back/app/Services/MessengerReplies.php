@@ -83,10 +83,18 @@ class MessengerReplies
             }
             $ids = array_column($options, 'id');
             if (in_array('support:greet:products', $ids, true) || in_array('support:menu:1', $ids, true)) {
-                $this->card($parts, $text, [
-                    'support:greet:products' => 'Productos',
-                    'support:greet:branches' => 'Sucursales',
-                    'support:greet:more' => 'Más opciones',
+                $this->card($parts, $text, []);
+                $parts[] = $this->carousel([
+                    $this->panel('Consultas frecuentes', 'Elige una opción o desliza para ver más.', [
+                        'support:greet:products' => 'Consultar producto',
+                        'support:greet:branches' => 'Ver sucursales',
+                        'support:greet:hours' => 'Ver horarios',
+                    ]),
+                    $this->panel('Promociones y ayuda', 'Consulta las ofertas o habla con nuestro equipo.', [
+                        'support:product:promotions' => 'Ver promociones',
+                        'support:menu:4' => 'Hablar con un asesor',
+                        'support:greet:complaints' => 'Reclamos',
+                    ]),
                 ]);
                 return $parts;
             }
@@ -107,26 +115,18 @@ class MessengerReplies
                 }
                 $buttons['support:menu:4'] = 'Asesor';
             } elseif ($options) {
-                // Only the most recent row of quick replies is actionable.
-                $group = array_splice($options, 0, count($options) > 3 ? 2 : 3);
-                $products = str_starts_with($group[0]['id'], 'support:prod:');
+                $products = str_starts_with($options[0]['id'], 'support:prod:');
                 $body = $products ? 'Elige una presentación' : $text;
-                foreach ($group as $i => $option) {
+                foreach ($options as $i => $option) {
                     $title = $option['title'];
                     if ($products) {
                         $name = $option['description'] ?? $title;
                         $body .= "\n\n" . ($i + 1) . ". $name · $title";
-                        $title = 'Opción ' . ($i + 1);
+                        $title = ($i + 1) . ' · ' . $name;
                     }
                     $buttons[$option['id']] = $title;
                 }
-                if ($options) {
-                    $buttons['support:next:' . substr(hash('sha256', json_encode($options)), 0, 16)] = 'Ver más';
-                }
                 $this->card($parts, $body, $buttons);
-                if ($options) {
-                    $parts[array_key_last($parts)][1]['remaining'] = $options;
-                }
                 continue;
             } elseif (!$handoff && $last) {
                 $buttons['support:menu:4'] = 'Hablar con alguien';
@@ -157,6 +157,26 @@ class MessengerReplies
         return $text;
     }
 
+    private function panel(string $title, string $subtitle, array $buttons): array
+    {
+        return ['title' => $title, 'subtitle' => $subtitle, 'buttons' => $this->postbacks($buttons)];
+    }
+
+    private function postbacks(array $buttons): array
+    {
+        $actions = [];
+        foreach ($buttons as $id => $label) {
+            $actions[] = ['type' => 'postback', 'payload' => $id,
+                'title' => mb_strlen($label) > 20 ? mb_substr($label, 0, 19) . '…' : $label];
+        }
+        return $actions;
+    }
+
+    private function carousel(array $elements): array
+    {
+        return [implode(' · ', array_column($elements, 'title')), ['type' => 'messenger_carousel', 'elements' => $elements], null];
+    }
+
     private function card(array &$parts, string $text, array $buttons): void
     {
         $text = trim(str_replace('*', '', $text));
@@ -167,6 +187,23 @@ class MessengerReplies
         }
         if (!$buttons) {
             $parts[] = [$text, null, null];
+            return;
+        }
+        if (count($buttons) > 1) {
+            if (count($buttons) <= 3 && mb_strlen($text) <= 600) {
+                $parts[] = [$text, ['type' => 'messenger_buttons', 'buttons' => $this->postbacks($buttons)], null];
+                return;
+            }
+            $parts[] = [$text, null, null];
+            $groups = array_chunk($buttons, 3, true);
+            $panels = [];
+            foreach ($groups as $index => $group) {
+                $title = count($groups) === 1 ? '¿Cómo deseas continuar?' : 'Opciones ' . ($index + 1) . ' de ' . count($groups);
+                $panels[] = $this->panel($title, $index < count($groups) - 1 ? 'Desliza para ver más opciones.' : 'Toca una opción para continuar.', $group);
+            }
+            foreach (array_chunk($panels, 10) as $elements) {
+                $parts[] = $this->carousel($elements);
+            }
             return;
         }
         $menu = ['type' => 'button'];
@@ -199,6 +236,14 @@ class MessengerReplies
                 $body['message'] = '{"attachment":{"type":"image","payload":{}}}';
             } elseif ($reply->author === 'bot' && !empty($reply->payload['image'])) {
                 $body['message'] = ['attachment' => ['type' => 'image', 'payload' => ['url' => $reply->payload['image']]]];
+            } elseif ($reply->author === 'bot' && ($reply->payload['interactive']['type'] ?? null) === 'messenger_buttons') {
+                $body['message'] = ['attachment' => ['type' => 'template', 'payload' => [
+                    'template_type' => 'button', 'text' => $reply->text, 'buttons' => $reply->payload['interactive']['buttons'],
+                ]]];
+            } elseif ($reply->author === 'bot' && ($reply->payload['interactive']['type'] ?? null) === 'messenger_carousel') {
+                $body['message'] = ['attachment' => ['type' => 'template', 'payload' => [
+                    'template_type' => 'generic', 'elements' => $reply->payload['interactive']['elements'],
+                ]]];
             } else {
                 $body['message'] = ['text' => $reply->text];
                 foreach ($reply->payload['interactive']['action']['buttons'] ?? [] as $button) {

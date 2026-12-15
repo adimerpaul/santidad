@@ -500,13 +500,24 @@
                     </div>
                   </a>
                 </div>
-                <p v-if="message.author === 'bot'">
+                <div v-if="receivesMessenger && message.interactive?.type === 'messenger_carousel'"
+                     class="messenger-carousel" role="region" aria-label="Tarjetas enviadas por Messenger" tabindex="0">
+                  <section v-for="(panel, index) in message.interactive.elements" :key="index" class="messenger-panel">
+                    <strong>{{ panel.title }}</strong>
+                    <span>{{ panel.subtitle }}</span>
+                    <div v-for="button in panel.buttons" :key="button.payload" class="messenger-action">{{ button.title }}</div>
+                  </section>
+                </div>
+                <p v-else-if="message.author === 'bot'">
                   <template v-for="(part, index) in botTextParts(message.text)" :key="index">
                     <strong v-if="index % 2">{{ part.slice(1, -1) }}</strong>
                     <template v-else>{{ part }}</template>
                   </template>
                 </p>
                 <p v-else-if="message.text">{{ message.text }}</p>
+                <template v-if="receivesMessenger && message.interactive?.type === 'messenger_buttons'">
+                  <div v-for="button in message.interactive.buttons" :key="button.payload" class="messenger-action">{{ button.title }}</div>
+                </template>
                 <details v-if="interactiveOptions(message.interactive).length" class="bubble-interactive" open>
                   <summary class="interactive-summary">
                     <q-icon name="list_alt" size="15px" />
@@ -2176,6 +2187,39 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
   border-top: 1px solid #f1effb;
 }
 .interactive-row-icon { color: #0f766e; margin-top: 2px; flex-shrink: 0; }
+.message-bubble:has(.messenger-carousel) { width: 550px; min-width: 0; }
+.messenger-carousel {
+  display: flex;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  gap: 10px;
+  padding: 6px 0;
+  scrollbar-width: thin;
+}
+.messenger-panel {
+  flex: 0 0 min(250px, 88%);
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: 15px;
+  padding: 12px;
+  background: white;
+  border: 1px solid #dfe5ef;
+  color: #182e49;
+  font-size: 15px;
+}
+.messenger-panel > span { flex: 1; margin: 3px 0 6px; color: #516479; font-size: 13px; }
+.messenger-action {
+  padding: 8px;
+  margin-top: 6px;
+  border-radius: 9px;
+  background: #eaf2ff;
+  color: #174e9a;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+}
 .message-bubble:has(.messenger-choices) { min-width: min(390px, calc(100% - var(--message-avatar-size) - 8px)); }
 .interactive-rows.messenger-choices {
   display: grid;

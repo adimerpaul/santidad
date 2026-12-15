@@ -315,16 +315,24 @@ async function main () {
     const messengerMessage = { id: 30, author: 'customer', text: 'Foto por Messenger', images: ['/logo.png'], at: new Date().toISOString() }
     Object.assign(supportCase, { source: 'messenger', customer_phone: null, preview: messengerMessage, avatar: '/logo.png', bot_enabled: true })
     const menu = { id: 31, author: 'bot', text: 'Elige una opción', at: new Date().toISOString(),
-      interactive: { type: 'button', action: { buttons: ['Productos', 'Sucursales', 'Más opciones'].map((title, i) => ({ reply: { id: 'option-' + i, title } })) } } }
+      interactive: { type: 'messenger_carousel', elements: [
+        ['Consultar producto', 'Ver sucursales', 'Ver horarios'], ['Ver promociones', 'Hablar con un asesor', 'Reclamos']
+      ].map((labels, i) => ({ title: 'Grupo ' + i, subtitle: 'Elige una opción', buttons: labels.map(title => ({ payload: title, title })) })) } }
     supportCase.messages.push(messengerMessage, menu)
     const { messages: messengerMessages, ...messengerCase } = supportCase
     await page.evaluate(change => {
       window.fixtureSocket.emit('support_messages', [change.id], { changes: [change] })
     }, { id: messengerCase.id, case: messengerCase, messages: messengerMessages.slice(-2) })
-    const choices = page.locator('.messenger-choices .interactive-row')
-    await choices.first().waitFor()
-    assert.deepEqual(await choices.locator('strong').allTextContents(), ['Productos', 'Sucursales', 'Más opciones'])
-    assert.equal(await choices.evaluateAll(rows => new Set(rows.map(row => row.offsetTop)).size), 1)
+    const panels = page.locator('.messenger-carousel .messenger-panel')
+    await panels.nth(1).waitFor()
+    assert.equal(await panels.evaluateAll(items => items[1].offsetLeft > items[0].offsetLeft && items[0].offsetTop === items[1].offsetTop), true)
+    for (const panel of await panels.all()) {
+      assert.equal(await panel.locator('.messenger-action').evaluateAll(items => new Set(items.map(item => item.offsetTop)).size), 3)
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.locator('.messenger-carousel').waitFor()
+    assert.equal(await page.locator('.messenger-carousel').evaluate(el => el.scrollWidth > el.clientWidth && el.clientWidth <= 390), true)
+    await page.setViewportSize({ width: 1440, height: 1000 })
     await page.locator('.conversation-item').getByText('Messenger', { exact: true }).waitFor()
     await page.locator('.conversation-item .chat-list-avatar img').first().waitFor()
     await page.getByRole('button', { name: 'Activar bot', exact: true }).waitFor()
