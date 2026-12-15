@@ -80,15 +80,32 @@ class MessengerInbox
                 $message = $event['message'] ?? null;
                 $sender = $event['sender']['id'] ?? null;
                 if (!is_string($sender) || !ctype_digit($sender) || $sender === $pageId ||
-                    ($event['recipient']['id'] ?? null) !== $pageId || !is_array($message) ||
-                    !empty($message['is_echo']) || !is_string($message['mid'] ?? null) || $message['mid'] === '') {
+                    ($event['recipient']['id'] ?? null) !== $pageId) {
+                    continue;
+                }
+                $timestamp = filter_var($event['timestamp'] ?? null, FILTER_VALIDATE_INT);
+                $postback = $event['postback'] ?? null;
+                if ($message === null && is_array($postback)) {
+                    $choice = $this->choice($postback['payload'] ?? null);
+                    if (!$choice || !$timestamp || $timestamp < 1) {
+                        continue;
+                    }
+                    $title = is_string($postback['title'] ?? null) ? trim($postback['title']) : '';
+                    $mid = is_string($postback['mid'] ?? null) ? $postback['mid'] : '';
+                    yield [
+                        'sender' => $sender, 'id' => 'postback:' . ($mid ?: $timestamp) . ':' . $choice,
+                        'text' => mb_substr($title ?: 'Opción seleccionada', 0, 80), 'images' => [],
+                        'timestamp' => min(now()->timestamp, intdiv($timestamp, 1000)), 'choice' => $choice,
+                    ];
+                    continue;
+                }
+                if (!is_array($message) || !empty($message['is_echo']) || !is_string($message['mid'] ?? null) || $message['mid'] === '') {
                     continue;
                 }
 
                 $text = is_string($message['text'] ?? null) ? mb_substr(trim($message['text']), 0, 8000) : '';
                 $images = $this->images($message['attachments'] ?? null);
                 if ($text !== '' || $images !== []) {
-                    $timestamp = filter_var($event['timestamp'] ?? null, FILTER_VALIDATE_INT);
                     yield [
                         'sender' => $sender, 'id' => $message['mid'], 'text' => $text, 'images' => $images,
                         'timestamp' => $timestamp ? min(now()->timestamp, intdiv($timestamp, 1000)) : null,
@@ -101,7 +118,7 @@ class MessengerInbox
 
     private function choice(mixed $value): ?string
     {
-        return is_string($value) && preg_match('/\Asupport:(?:menu:[1-4]|(?:branch|prod):[1-9]\d{0,17}|greet:(?:branches|hours|products|complaints)|product:(?:pharmacist|branches|hours|promotions))\z/', $value)
+        return is_string($value) && preg_match('/\Asupport:(?:menu:[1-4]|(?:branch|prod|price):[1-9]\d{0,17}|stock:[1-9]\d{0,17}:[1-9]\d{0,8}|greet:(?:branches|hours|products|complaints)|product:(?:pharmacist|branches|hours|promotions))\z/', $value)
             ? $value : null;
     }
 

@@ -66,14 +66,14 @@ class MessengerReplies
         return ($last?->payload['messenger_timestamp'] ?? 0) > now()->timestamp - 86400;
     }
 
-    // Convert the shared menu into Messenger quick replies. Keep long product names
-    // in the message so two presentations with the same prefix remain distinguishable.
-    public function format(array $replies, ?string $photo, bool $handoff): array
+    public function format(array $replies, array $plan, bool $handoff, ?string $choice): array
     {
         $parts = [];
+        $photo = $plan['product_image'] ?? null;
         if ($photo && filter_var($photo, FILTER_VALIDATE_URL) && str_starts_with($photo, 'https://')) {
             $parts[] = ['', null, $photo];
         }
+        $productId = count($plan['products'] ?? []) === 1 ? (int) $plan['products'][0] : null;
         foreach ($replies as $index => $reply) {
             $interactive = $reply[1] ?? [];
             $text = ($interactive['type'] ?? null) === 'button' ? ($interactive['body']['text'] ?? $reply[0]) : $reply[0];
@@ -81,40 +81,106 @@ class MessengerReplies
             foreach ($interactive['action']['sections'] ?? [] as $section) {
                 array_push($options, ...$section['rows']);
             }
+            $ids = array_column($options, 'id');
+            if (in_array('support:greet:products', $ids, true) || in_array('support:menu:1', $ids, true)) {
+                $this->card($parts, $text, [
+                    'support:greet:products' => 'Consultar producto',
+                    'support:greet:branches' => '📍 Ver sucursales',
+                    'support:greet:hours' => '🕒 Ver horarios',
+                ]);
+                $this->card($parts, '¿Necesitas atención personalizada?', [
+                    'support:menu:4' => 'Hablar con alguien', 'support:greet:complaints' => 'Reclamos',
+                ]);
+                return $parts;
+            }
+
+            $last = $index === array_key_last($replies);
             $buttons = [];
-            $details = [];
-            foreach (array_slice($options, 0, 12) as $i => $option) {
-                $id = $option['id'];
-                $title = $option['title'];
-                if (str_starts_with($id, 'support:prod:')) {
-                    $number = $i + 1;
-                    $details[] = $number . '. ' . ($option['description'] ?? $title) . ' · ' . $title;
-                    $title = $number . ' · ' . ($option['description'] ?? $title);
+            if ($productId && !$handoff && $last && empty($plan['context']['pending_promo'])
+                && empty($plan['select_branch_for_order']) && (!$ids || str_starts_with($ids[0], 'support:branch:'))) {
+                if (($plan['context']['pending'] ?? null) === 'product_branch' && isset($plan['stock_branch_count'])) {
+                    $text = $this->productSummary($productId, $plan);
                 }
-                $short = mb_strlen($title) > 20 ? mb_substr($title, 0, 19) . '…' : $title;
-                if (in_array($short, array_column($buttons, 'title'), true)) {
-                    $short = mb_substr($title, 0, 9) . '…' . mb_substr($title, -10);
+                if ($choice !== "support:price:$productId" && !preg_match('/\bBs\.?\s*\d/u', $text)) {
+                    $buttons["support:price:$productId"] = '💰 Consultar precio';
                 }
-                $buttons[$id] = ['id' => $id, 'title' => $short];
+                if (empty($plan['availability_directory'])) {
+                    $quantity = max(1, (int) ($plan['context']['quantity'] ?? 1));
+                    $buttons["support:stock:$productId:$quantity"] = 'Ver disponibilidad';
+                }
+                $buttons['support:menu:4'] = 'Hablar con alguien';
+            } elseif ($options) {
+                // Show full names with each group of at most three short buttons.
+                foreach (array_chunk($options, 3, true) as $offset => $group) {
+                    $products = str_starts_with(reset($group)['id'], 'support:prod:');
+                    $body = $products ? 'Elige una presentación' : ($offset ? 'Más opciones' : $text);
+                    $groupButtons = [];
+                    foreach ($group as $i => $option) {
+                        $title = $option['title'];
+                        if ($products) {
+                            $name = $option['description'] ?? $title;
+                            $body .= "\n\n" . ($i + 1) . ". $name · $title";
+                            $title = ($i + 1) . ' · ' . $name;
+                        }
+                        $groupButtons[$option['id']] = $title;
+                    }
+                    $this->card($parts, $body, $groupButtons);
+                }
+                continue;
+            } elseif (!$handoff && $last) {
+                $buttons['support:menu:4'] = 'Hablar con alguien';
             }
-            if ($details) {
-                $text = "Elige una presentación para ver disponibilidad.\n\n" . implode("\n", $details);
-            }
-            if (!$handoff && $index === array_key_last($replies)) {
-                $buttons['support:menu:4'] = ['id' => 'support:menu:4', 'title' => 'Hablar con alguien'];
-            }
-            $text = trim(str_replace('*', '', $text));
-            while (mb_strlen($text) > 1800) {
-                $cut = mb_strrpos(mb_substr($text, 0, 1800), "\n") ?: 1800;
-                $parts[] = [mb_substr($text, 0, $cut), null, null];
-                $text = ltrim(mb_substr($text, $cut));
-            }
-            $menu = $buttons ? ['type' => 'button', 'action' => ['buttons' => array_map(
-                fn ($item) => ['type' => 'reply', 'reply' => $item], array_values($buttons)
-            )]] : null;
-            $parts[] = [$text, $menu, null];
+            $this->card($parts, $text, $buttons);
         }
         return $parts;
+    }
+
+    private function productSummary(int $id, array $plan): string
+    {
+        $context = $plan['context'];
+        $quantity = max(1, (int) ($context['quantity'] ?? 1));
+        $count = $plan['stock_branch_count'];
+        $text = $plan['stock_product_name'];
+        if ($count) {
+            $text .= "\n✅ Disponible en " . ($count === 1 ? '1 sucursal' : "$count sucursales");
+            if ($quantity > 1) {
+                $text .= " para $quantity unidades";
+            }
+        }
+        if (!empty($context['pending_price'])) {
+            $catalog = app(WhatsAppProductCatalog::class);
+            $product = $catalog->find($id);
+            $price = $product ? ($catalog->pricingDetails($product)['precio_final_bs'] ?? null) : null;
+            $text .= $price ? "\n💰 Precio: Bs $price" : "\nEl equipo puede confirmarte el precio.";
+        }
+        return $text;
+    }
+
+    private function card(array &$parts, string $text, array $buttons): void
+    {
+        $text = trim(str_replace('*', '', $text));
+        while (mb_strlen($text) > 1800) {
+            $cut = mb_strrpos(mb_substr($text, 0, 1800), "\n") ?: 1800;
+            $parts[] = [mb_substr($text, 0, $cut), null, null];
+            $text = ltrim(mb_substr($text, $cut));
+        }
+        if (!$buttons) {
+            $parts[] = [$text, null, null];
+            return;
+        }
+        $template = array_keys($buttons) !== ['support:menu:4']
+            && array_values($buttons) !== ['Sí', 'No'];
+        if ($template && mb_strlen($text) > 600) {
+            $parts[] = [$text, null, null];
+            $text = '¿Cómo deseas continuar?';
+        }
+        $menu = ['type' => 'button', 'messenger_template' => $template];
+        foreach ($buttons as $id => $title) {
+            $menu['action']['buttons'][] = ['type' => 'reply', 'reply' => [
+                'id' => $id, 'title' => mb_strlen($title) > 20 ? mb_substr($title, 0, 19) . '…' : $title,
+            ]];
+        }
+        $parts[] = [$text, $menu, null];
     }
 
     public function send(SupportMessage $reply, string $recipient, ?UploadedFile $image): array
@@ -138,6 +204,13 @@ class MessengerReplies
                 $body['message'] = '{"attachment":{"type":"image","payload":{}}}';
             } elseif ($reply->author === 'bot' && !empty($reply->payload['image'])) {
                 $body['message'] = ['attachment' => ['type' => 'image', 'payload' => ['url' => $reply->payload['image']]]];
+            } elseif (!empty($reply->payload['interactive']['messenger_template'])) {
+                $buttons = array_map(fn ($button) => [
+                    'type' => 'postback', 'title' => $button['reply']['title'], 'payload' => $button['reply']['id'],
+                ], $reply->payload['interactive']['action']['buttons']);
+                $body['message'] = ['attachment' => ['type' => 'template', 'payload' => [
+                    'template_type' => 'button', 'text' => $reply->text, 'buttons' => $buttons,
+                ]]];
             } else {
                 $body['message'] = ['text' => $reply->text];
                 foreach ($reply->payload['interactive']['action']['buttons'] ?? [] as $button) {

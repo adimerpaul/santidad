@@ -85,7 +85,7 @@ class WhatsAppSupportBot
                 $storedImage = $plan['product_image_name'] ?? ($plan['product_image'] ?? null);
                 $isMessenger = $case->source === 'messenger';
                 if ($isMessenger) {
-                    $replies = $this->messenger->format($replies, $plan['product_image'] ?? null, $step === null);
+                    $replies = $this->messenger->format($replies, $plan ?? [], $step === null, $choice);
                 }
                 $messages = [];
                 foreach ($replies as $idx => $reply) {

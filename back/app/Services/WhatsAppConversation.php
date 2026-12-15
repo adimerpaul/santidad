@@ -28,6 +28,29 @@ class WhatsAppConversation
 
     public function plan(SupportCase $case, string $message, ?string $choice, ?array $location = null, ?array $topics = null): ?array
     {
+        if ($case->source === 'messenger' && preg_match('/\Asupport:(price|stock):([1-9]\d{0,17})(?::([1-9]\d{0,8}))?\z/', $choice ?? '', $action)) {
+            // A persisted card can be older than the current conversation or catalog policy.
+            $product = $this->catalog->find((int) $action[2]);
+            if (!$product) {
+                return $this->handoff([], 'Revisar presentación del catálogo', null,
+                    'El equipo te ayudará a revisar esta presentación.');
+            }
+            $context = ['product_id' => $product->id, 'price_without_branch' => true];
+            if ($action[1] === 'price') {
+                $price = $this->catalog->pricingDetails($product)['precio_final_bs'] ?? null;
+                $text = $price ? "💰 {$product->nombre}\nPrecio: Bs {$price}"
+                    : "El equipo puede confirmarte el precio de {$product->nombre}.";
+            } else {
+                $quantity = $context['quantity'] = (int) ($action[3] ?? 1);
+                $available = $this->directory->active()->filter(fn (Agencia $branch) =>
+                    $this->catalog->availability($product, $branch, $quantity) === true);
+                $text = $available->isNotEmpty() ? $this->formatAllBranchesProductText($product, $available)
+                    : ($this->isConfirmedOutOfStockEverywhere($product, $quantity) ? $this->formatOutOfStockProductText($product, $quantity)
+                        : "El equipo puede confirmar la disponibilidad de {$product->nombre}.");
+            }
+            return $this->result($text, $context) + ['introduce' => false, 'products' => [$product->id],
+                'availability_directory' => $action[1] === 'stock', 'skip_ai_rewrite' => true];
+        }
         $step = $case->whatsapp_bot_step;
         $expired = $case->whatsapp_context_expires_at?->isPast();
         $memory = !$expired ? ($case->whatsapp_context ?? []) : [];
@@ -780,6 +803,9 @@ class WhatsAppConversation
                 'products' => [$product->id],
                 'preserve_interactive' => true,
                 'skip_ai_rewrite' => $askedPromo,
+                'stock_branch_count' => $branchesWithStock->count(),
+                'stock_product_name' => $product->nombre,
+                'select_branch_for_order' => $order,
                 'introduce' => false,
                 'product_image' => $this->catalog->imageUrl($product),
                 'product_image_name' => $this->catalog->imageFilename($product),

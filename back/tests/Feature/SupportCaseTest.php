@@ -300,7 +300,7 @@ class SupportCaseTest extends TestCase
         Http::assertSent(fn ($r) => ($r['recipient']['id'] ?? '') === '987654321' && str_contains($r['message']['text'], 'Central'));
     }
 
-    public function test_messenger_quick_replies_profile_and_human_handoff(): void
+    public function test_messenger_vertical_menu_profile_and_human_postback(): void
     {
         $this->enableMessengerAutomation(true, true);
         Http::fake([
@@ -312,12 +312,58 @@ class SupportCaseTest extends TestCase
         $case = SupportCase::firstOrFail();
         $this->getJson("/api/support/cases/{$case->id}")->assertOk()->assertJsonPath('name', 'Ana Prueba')
             ->assertJsonPath('avatar', 'https://example.fbcdn.net/avatar.jpg');
-        Http::assertSent(fn ($r) => in_array('support:greet:products', array_column($r['message']['quick_replies'] ?? [], 'payload')));
-        $this->postMessengerMessages([['mid' => 'talk', 'text' => 'Hablar con alguien',
-            'quick_reply' => ['payload' => 'support:menu:4']]], 'test-secret')->assertOk();
+        Http::assertSent(fn ($r) => ($r['message']['attachment']['payload']['template_type'] ?? null) === 'button'
+            && array_column($r['message']['attachment']['payload']['buttons'], 'payload') === [
+                'support:greet:products', 'support:greet:branches', 'support:greet:hours',
+            ]);
+        Http::assertSent(fn ($r) => array_column($r['message']['attachment']['payload']['buttons'] ?? [], 'payload')
+            === ['support:menu:4', 'support:greet:complaints']);
+        $this->postMessengerButton('talk', 'support:menu:4', 'Hablar con alguien');
+        $this->postMessengerButton('talk', 'support:menu:4', 'Hablar con alguien');
+        $this->assertSame(2, $case->messages()->where('author', 'customer')->count());
         $this->assertSame('manual', $case->refresh()->mode);
         $this->postMessengerMessages([['mid' => 'next', 'text' => 'Hola']], 'test-secret')->assertOk();
-        Http::assertSentCount(3);
+        Http::assertSentCount(4);
+    }
+
+    public function test_messenger_menu_routes_each_postback_and_ignores_unknown_actions(): void
+    {
+        $this->enableMessengerAutomation(false, true);
+        Http::fake(['https://graph.facebook.com/v27.0/123456789/messages' => Http::response(['message_id' => 'ok'])]);
+        DB::table('agencias')->where('id', 1)->update(['direccion' => 'Calle de prueba 123', 'horario' => '08:00 a 20:00']);
+        $this->postMessengerButton('other', 'unknown', 'Otro');
+        Http::assertNothingSent();
+        $this->postMessengerButton('hours', 'support:greet:hours', 'Ver horarios');
+        $this->assertStringContainsString('08:00 a 20:00', $this->lastBotText());
+        $this->postMessengerButton('branches', 'support:greet:branches', 'Ver sucursales');
+        $this->assertStringContainsString('Calle de prueba 123', $this->lastBotText());
+        $this->postMessengerButton('products', 'support:greet:products', 'Consultar producto');
+        $this->assertStringContainsString('qué producto', $this->lastBotText());
+        $this->postMessengerButton('complaint', 'support:greet:complaints', 'Reclamos');
+        $this->assertSame('manual', SupportCase::firstOrFail()->mode);
+    }
+
+    public function test_messenger_groups_presentations_without_losing_their_full_names(): void
+    {
+        $rows = [];
+        foreach (range(1, 7) as $id) {
+            $rows[] = ['id' => "support:prod:$id", 'title' => 'Disponible',
+                'description' => "Presentación de prueba con nombre largo $id"];
+        }
+        $list = ['type' => 'list', 'action' => ['sections' => [['rows' => $rows]]]];
+        $cards = app(\App\Services\MessengerReplies::class)->format([['Productos', $list]], [], false, null);
+        $this->assertCount(3, $cards);
+        $seen = [];
+        foreach ($cards as [$text, $menu]) {
+            $this->assertTrue($menu['messenger_template']);
+            $this->assertLessThanOrEqual(3, count($menu['action']['buttons']));
+            foreach ($menu['action']['buttons'] as $button) {
+                $this->assertLessThanOrEqual(20, mb_strlen($button['reply']['title']));
+                $this->assertStringContainsString($rows[count($seen)]['description'], $text);
+                $seen[] = $button['reply']['id'];
+            }
+        }
+        $this->assertSame(array_column($rows, 'id'), $seen);
     }
 
     public function test_messenger_authorized_photo_and_branch_choice_without_profile_access(): void
@@ -335,10 +381,18 @@ class SupportCaseTest extends TestCase
         ]);
         $this->postMessengerMessages([['mid' => 'product', 'text' => '¿Tienen protector labial?']], 'test-secret')->assertOk();
         Http::assertSent(fn ($r) => ($r['message']['attachment']['payload']['url'] ?? '') === 'https://santidad.example/images/labial.jpg');
-        Http::assertSent(fn ($r) => in_array('support:branch:1', array_column($r['message']['quick_replies'] ?? [], 'payload')));
+        Http::assertSent(fn ($r) => array_column($r['message']['attachment']['payload']['buttons'] ?? [], 'payload')
+            === ['support:price:45', 'support:stock:45:1', 'support:menu:4']);
+        $this->assertStringContainsString('Disponible en 1 sucursal', $this->lastBotText());
         $this->postMessengerMessages([['mid' => 'branch', 'text' => 'Central', 'quick_reply' => ['payload' => 'support:branch:1']]], 'test-secret')->assertOk();
         $this->assertStringContainsString('Protector Labial', $this->lastBotText());
         $this->assertSame('Contacto de Messenger', SupportCase::first()->customer_name);
+        $this->postMessengerButton('stock', 'support:stock:45:1', 'Ver disponibilidad');
+        $this->assertStringContainsString('Central', $this->lastBotText());
+        DB::table('products')->where('id', 45)->update(['activo' => 'INACTIVO']);
+        $this->postMessengerButton('disabled', 'support:price:45', 'Consultar precio');
+        $this->assertSame('manual', SupportCase::first()->mode);
+        $this->assertStringNotContainsString('Protector Labial', $this->lastBotText());
     }
 
     public function test_messenger_hours_prices_and_controlled_products_use_the_shared_policy(): void
@@ -360,6 +414,10 @@ class SupportCaseTest extends TestCase
             ->andReturnUsing(fn ($product) => ['precio_venta' => $product->precio]);
         $this->postMessengerMessages([['mid' => 'price', 'text' => 'Precio de Umbrella 100 ml en Central']], 'test-secret')->assertOk();
         $this->assertStringContainsString('Bs 60,00', $this->lastBotText());
+        $productId = DB::table('products')->where('marca', 'Umbrella')->value('id');
+        DB::table('products')->where('id', $productId)->update(['precio' => 52]);
+        $this->postMessengerButton('fresh', "support:price:$productId", 'Consultar precio');
+        $this->assertStringContainsString('Bs 52,00', $this->lastBotText());
         $this->postMessengerMessages([['mid' => 'restricted', 'text' => '¿Tienen Producto restringido en Central?']], 'test-secret')->assertOk();
         $this->assertStringNotContainsString('91,00', $this->lastBotText());
         $this->assertSame('manual', SupportCase::first()->mode);
@@ -460,7 +518,12 @@ class SupportCaseTest extends TestCase
         Http::assertSentCount(2);
     }
 
-    private function postMessengerMessages(array $messages, string $secret, string $pageId = '123456789')
+    private function postMessengerButton(string $mid, string $payload, string $title): void
+    {
+        $this->postMessengerMessages([compact('mid', 'payload', 'title')], 'test-secret', '123456789', 'postback')->assertOk();
+    }
+
+    private function postMessengerMessages(array $messages, string $secret, string $pageId = '123456789', string $field = 'message')
     {
         $body = json_encode(['object' => 'page', 'entry' => [[
             'id' => $pageId,
@@ -468,7 +531,7 @@ class SupportCaseTest extends TestCase
                 'sender' => ['id' => '987654321'],
                 'timestamp' => now()->timestamp * 1000,
                 'recipient' => ['id' => $pageId],
-                'message' => $message,
+                $field => $message,
             ], $messages),
         ]]], JSON_THROW_ON_ERROR);
 
