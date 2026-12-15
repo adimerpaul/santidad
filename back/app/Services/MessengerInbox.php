@@ -43,7 +43,10 @@ class MessengerInbox
                 $message = $case->messages()->make([
                     'author' => 'customer',
                     'text' => $incoming['text'] !== '' ? $incoming['text'] : 'Imagen adjunta',
-                    'payload' => $incoming['images'] === [] ? null : ['messenger_images' => $incoming['images']],
+                    'payload' => array_filter([
+                        'messenger_images' => $incoming['images'],
+                        'messenger_timestamp' => $incoming['timestamp'],
+                    ]) ?: null,
                 ]);
                 $message->messenger_event_key = $eventKey;
                 $message->save();
@@ -75,7 +78,11 @@ class MessengerInbox
                 $text = is_string($message['text'] ?? null) ? mb_substr(trim($message['text']), 0, 8000) : '';
                 $images = $this->images($message['attachments'] ?? null);
                 if ($text !== '' || $images !== []) {
-                    yield ['sender' => $sender, 'id' => $message['mid'], 'text' => $text, 'images' => $images];
+                    $timestamp = filter_var($event['timestamp'] ?? null, FILTER_VALIDATE_INT);
+                    yield [
+                        'sender' => $sender, 'id' => $message['mid'], 'text' => $text, 'images' => $images,
+                        'timestamp' => $timestamp ? min(now()->timestamp, intdiv($timestamp, 1000)) : null,
+                    ];
                 }
             }
         }

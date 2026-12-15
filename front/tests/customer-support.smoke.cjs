@@ -104,6 +104,16 @@ async function main () {
         supportCase = null
         return route.fulfill({ status: 204 })
       }
+      if (pathname.endsWith('/cases/1/messenger-replies') && method === 'POST') {
+        const photo = request.headers()['content-type'].startsWith('multipart/form-data')
+        if (photo) {
+          assert.match(request.postData(), /name="image"; filename="(carpeta|pegada)\.png"/)
+          assert.doesNotMatch(request.postData(), /Hola Messenger/)
+        } else assert.equal(request.postDataJSON().text, 'Hola Messenger')
+        const reply = { id: 100 + supportCase.messages.length, author: 'agent', text: photo ? '' : 'Hola Messenger', messenger_state: 'accepted', at: new Date().toISOString() }
+        supportCase.messages.push(reply)
+        return route.fulfill({ status: 201, json: reply })
+      }
       if (pathname.endsWith('/cases/1/whatsapp-replies') && method === 'POST') {
         if ((request.headers()['content-type'] || '').startsWith('multipart/form-data')) {
           assert.match(request.postData(), /name="image"; filename="adjunto\.png"/)
@@ -314,7 +324,25 @@ async function main () {
     await page.getByRole('img', { name: 'Vista ampliada' }).waitFor()
     await page.getByRole('button', { name: 'Cerrar imagen' }).click()
     await page.getByRole('button', { name: 'Respuesta', exact: true }).click()
-    assert.equal(await page.getByRole('textbox', { name: 'Escribir respuesta', exact: true }).isDisabled(), true)
+    const composer = page.getByRole('textbox', { name: 'Escribir respuesta', exact: true })
+    await composer.fill('Hola Messenger')
+    const messengerPicker = page.waitForEvent('filechooser')
+    await page.getByRole('button', { name: 'Adjuntar imagen' }).click()
+    await (await messengerPicker).setFiles({ name: 'carpeta.png', mimeType: 'image/png', buffer: imageBytes })
+    const sendPhoto = page.getByRole('button', { name: 'Enviar foto por Messenger' })
+    const accepted = page.locator('.message-bubble').filter({ hasText: 'Aceptado por Messenger' })
+    await sendPhoto.click()
+    await accepted.first().waitFor()
+    assert.equal(await composer.inputValue(), 'Hola Messenger')
+    await page.getByRole('button', { name: 'Enviar por Messenger', exact: true }).click()
+    await accepted.filter({ hasText: 'Hola Messenger' }).waitFor()
+    await composer.evaluate((input, bytes) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.items.add(new File([new Uint8Array(bytes)], 'pegada.png', { type: 'image/png' }))
+      input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+    }, [...imageBytes])
+    await sendPhoto.click()
+    await accepted.nth(2).waitFor()
     const deleteButton = page.getByRole('button', { name: 'Eliminar chat', exact: true })
     await deleteButton.click()
     const deleteDialog = page.getByRole('dialog').filter({ hasText: 'Esta acción es permanente.' })

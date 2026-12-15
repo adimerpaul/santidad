@@ -459,7 +459,7 @@
                   >
                     <img
                       :src="message.media.url"
-                      alt="Imagen enviada por WhatsApp"
+                      :alt="receivesMessenger ? 'Foto enviada por Messenger' : 'Imagen enviada por WhatsApp'"
                       class="bubble-image customer-media-img"
                       loading="lazy"
                       @error="hiddenImages[`m:${message.id}`] = true"
@@ -539,7 +539,7 @@
                 :options="[{ label: 'Respuesta', value: 'reply' }, { label: 'Nota interna', value: 'note' }]"
               />
               <span class="composer-channel">
-                {{ composeKind === 'note' ? 'Privada para el equipo y Admin' : (demo ? 'Modo simulación' : (sendsWhatsApp ? 'Se enviará al WhatsApp del cliente' : 'Registro interno')) }}
+                {{ composerHint }}
               </span>
             </div>
             <q-btn
@@ -565,15 +565,16 @@
             </q-btn>
           </div>
 
-          <div v-if="sendsWhatsApp && attachment" class="attachment-preview">
+          <div v-if="externalReply && attachment" class="attachment-preview">
             <img :src="attachment.url" alt="Vista previa de la imagen">
-            <span>{{ attachment.file.name || 'Imagen pegada' }}</span>
+            <span v-if="photoOnly && draft.trim()" class="photo-hint">Se enviará solo la foto. El texto quedará como borrador.</span>
+            <span v-else>{{ attachment.file.name || 'Imagen pegada' }}</span>
             <q-btn flat round dense icon="close" aria-label="Quitar imagen" :disable="busy" @click="clearAttachment" />
           </div>
           <div class="composer-input-row">
-            <input v-if="sendsWhatsApp" ref="imagePicker" type="file" accept="image/jpeg,image/png" hidden @change="chooseImage">
+            <input v-if="externalReply" ref="imagePicker" type="file" accept="image/jpeg,image/png" hidden @change="chooseImage">
             <q-btn
-              v-if="sendsWhatsApp"
+              v-if="externalReply"
               flat round dense color="teal-8" icon="attach_file" aria-label="Adjuntar imagen"
               :disable="!canCompose" @click="imagePicker?.click()"
             >
@@ -586,7 +587,7 @@
               dense
               autogrow
               class="composer-field"
-              :maxlength="sendsWhatsApp && attachment ? 1024 : 2000"
+              :maxlength="externalReply && !receivesMessenger && attachment ? 1024 : 2000"
               :disable="!canCompose"
               :placeholder="placeholder"
               :aria-label="composeKind === 'note' ? 'Escribir nota interna' : 'Escribir respuesta'"
@@ -598,9 +599,9 @@
               no-caps
               :color="composeKind === 'note' ? 'amber-9' : 'teal-8'"
               class="send-btn"
-              :icon="composeKind === 'note' ? 'sticky_note_2' : (sendsWhatsApp || demo ? 'send' : 'save')"
-              :label="composeKind === 'note' ? 'Añadir nota' : (sendsWhatsApp ? 'Enviar por WhatsApp' : (demo ? 'Simular respuesta' : 'Guardar respuesta'))"
-              :disable="!canCompose || (!draft.trim() && !(sendsWhatsApp && attachment))"
+              :icon="composeKind === 'note' ? 'sticky_note_2' : (externalReply || demo ? 'send' : 'save')"
+              :label="sendLabel"
+              :disable="!canCompose || (!draft.trim() && !(externalReply && attachment))"
               @click="submit"
             />
           </div>
@@ -876,7 +877,9 @@ const businessAvatar = `${import.meta.env.BASE_URL}icons/favicon-96x96.png`
 const avatarClasses = { customer: 'customer-avatar', agent: 'agent-avatar', bot: 'bot-avatar', whatsapp_app: 'business-avatar' }
 const avatarIcons = { agent: 'support_agent', bot: 'smart_toy' }
 const selected = computed(() => demo.value ? conversations.value.find(chat => chat.id === selectedId.value) : detail.value)
-const sendsWhatsApp = computed(() => !demo.value && composeKind.value === 'reply' && selected.value?.source === 'whatsapp')
+const externalReply = computed(() => !demo.value && composeKind.value === 'reply' && ['whatsapp', 'messenger'].includes(selected.value?.source))
+const receivesMessenger = computed(() => selected.value?.source === 'messenger')
+const photoOnly = computed(() => externalReply.value && receivesMessenger.value && Boolean(attachment.value))
 const whatsappStates = {
   sending: 'Enviando…',
   accepted: 'Aceptado por WhatsApp',
@@ -941,6 +944,10 @@ function interactiveOptions (interactive) {
 }
 
 function messageStatus (message) {
+  if (message.messenger_state) {
+    const states = { accepted: 'Aceptado por Messenger', failed: 'No enviado', sending: 'Enviando por Messenger', unknown: 'Sin confirmar · Revisa Messenger antes de reenviar' }
+    return ' · ' + (states[message.messenger_state] || 'Sin confirmar')
+  }
   if (message.whatsapp_state && whatsappStates[message.whatsapp_state]) return ' · ' + whatsappStates[message.whatsapp_state]
   if (message.author === 'agent') return demo.value ? ' · Simulado' : ' · Guardado'
   return ''
@@ -948,11 +955,23 @@ function messageStatus (message) {
 
 const draftKey = computed(() => `${selectedId.value}:${composeKind.value}`)
 const draft = computed({ get: () => drafts.value[draftKey.value] || '', set: value => { drafts.value[draftKey.value] = value } })
-const receivesMessenger = computed(() => selected.value?.source === 'messenger')
+const composerHint = computed(() => {
+  if (composeKind.value === 'note') return 'Privada para el equipo y Admin'
+  if (demo.value) return 'Modo simulación'
+  if (!externalReply.value) return 'Registro interno'
+  return receivesMessenger.value ? 'Se enviará por Messenger' : 'Se enviará al WhatsApp del cliente'
+})
+const sendLabel = computed(() => {
+  if (composeKind.value === 'note') return 'Añadir nota'
+  if (demo.value) return 'Simular respuesta'
+  if (!externalReply.value) return 'Guardar respuesta'
+  if (photoOnly.value) return 'Enviar foto por Messenger'
+  return receivesMessenger.value ? 'Enviar por Messenger' : 'Enviar por WhatsApp'
+})
 const needsAdminClaim = computed(() => !demo.value && isAdmin.value && !selected.value?.branch_id &&
   selected.value?.status === 'pending' && selected.value?.mode === 'manual')
 const canCompose = computed(() => !busy.value && selected.value && selected.value.status !== 'resolved' &&
-  (composeKind.value === 'note' || (!receivesMessenger.value && selected.value.mode === 'manual' &&
+  (composeKind.value === 'note' || (selected.value.mode === 'manual' &&
     (demo.value || isAdmin.value || Boolean(selected.value.branch_id)))))
 
 const modeBarClass = computed(() => {
@@ -992,7 +1011,7 @@ const assistantIndicator = computed(() => {
 
 const modeHint = computed(() => {
   if (selected.value?.status === 'resolved') return 'Reabre el caso si necesitas continuar.'
-  if (receivesMessenger.value) return 'Revisa los mensajes y las fotos de Messenger. El envío de respuestas está pendiente.'
+  if (receivesMessenger.value) return 'Responde por Messenger dentro de las 24 horas del último mensaje del cliente.'
   if (selected.value?.bot_handoff_reason) return selected.value.bot_handoff_reason
   if (selected.value?.mode === 'bot' && selected.value.bot_enabled) return 'Responde automáticamente. Pulsa «Atender yo» para intervenir.'
   if (!demo.value && !selected.value?.branch_id && selected.value?.status === 'pending') return 'Puedes responder directo como Admin o designar una sucursal.'
@@ -1004,7 +1023,7 @@ const modeHint = computed(() => {
 const placeholder = computed(() => {
   if (selected.value?.status === 'resolved') return 'Reabre la atención para escribir…'
   if (composeKind.value === 'note') return 'Escribe una nota interna para el equipo… (Ctrl + Enter)'
-  if (receivesMessenger.value) return 'El envío de respuestas por Messenger está pendiente.'
+  if (receivesMessenger.value) return 'Escribe o pega una foto con Ctrl + V…'
   if (!demo.value && !selected.value?.branch_id && !isAdmin.value) return 'Primero designa una sucursal arriba para habilitar la respuesta…'
   if (selected.value?.mode === 'bot') return 'Pulsa «Atender yo» arriba para escribir al cliente…'
   if (!demo.value && !selected.value?.branch_id && isAdmin.value) return 'Escribe tu respuesta como Administrador (o designa una sucursal arriba)…'
@@ -1036,6 +1055,7 @@ function showError (failure) {
   const status = failure.response?.status
   if (status === 404) error.value = 'El caso o pedido no existe o ya no está disponible para tu sucursal.'
   else if (status === 403) error.value = 'Tu cuenta no tiene permiso para realizar esta acción.'
+  else if (status === 503 && failure.config?.url?.endsWith('/messenger-replies')) error.value = 'Revisa la página y el token de Messenger.'
   else if (status === 422) error.value = failure.response.data.message || 'Revisa los datos del caso.'
   else error.value = 'No se pudo conectar con la bandeja. Intenta actualizar en unos momentos.'
 }
@@ -1365,13 +1385,13 @@ function insertReply (text) {
 }
 
 function submit () {
-  const file = sendsWhatsApp.value ? attachment.value?.file : null
+  const file = externalReply.value ? attachment.value?.file : null
   if (!canCompose.value || (!draft.value.trim() && !file)) return
   const id = selectedId.value
   const key = draftKey.value
   const author = composeKind.value === 'note' ? 'note' : 'agent'
-  const text = draft.value.trim().slice(0, 2000)
-  if (sendsWhatsApp.value) {
+  const text = photoOnly.value ? '' : draft.value.trim().slice(0, 2000)
+  if (externalReply.value) {
     if (file && [...text].length > 1024) {
       error.value = 'El texto de una imagen admite hasta 1024 caracteres.'
       return
@@ -1387,16 +1407,18 @@ function submit () {
       body.append('request_id', requestId)
       body.append('image', file)
     }
-    runAction(() => api.post(`support/cases/${id}/whatsapp-replies`, body), message => {
+    const channel = selected.value.source
+    runAction(() => api.post(`support/cases/${id}/${channel}-replies`, body), message => {
       replyAttempts.delete(key)
-      if (message.whatsapp_error) error.value = message.whatsapp_error
-      if (message.whatsapp_state !== 'failed') delete drafts.value[key]
+      const state = message.messenger_state || message.whatsapp_state
+      if (message.messenger_error || message.whatsapp_error) error.value = message.messenger_error || message.whatsapp_error
+      if (state !== 'failed' && !(channel === 'messenger' && file)) delete drafts.value[key]
       if (selectedId.value !== id || !detail.value) return
-      if (file && message.whatsapp_state !== 'failed' && attachment.value?.file === file) clearAttachment()
+      if (file && state !== 'failed' && attachment.value?.file === file) clearAttachment()
       const index = detail.value.messages.findIndex(item => item.id === message.id)
       if (index === -1) detail.value.messages.push(message)
       else detail.value.messages[index] = message
-      if (message.whatsapp_state === 'accepted' && detail.value.status === 'pending') detail.value.status = 'open'
+      if (state === 'accepted' && detail.value.status === 'pending') detail.value.status = 'open'
     })
     return
   }
@@ -1428,7 +1450,7 @@ function clearAttachment () {
 }
 
 function attachImage (file) {
-  if (!sendsWhatsApp.value || !canCompose.value || !file) return
+  if (!externalReply.value || !canCompose.value || !file) return
   if (!['image/jpeg', 'image/png'].includes(file.type) || file.size > 5 * 1024 * 1024) {
     error.value = 'Adjunta una imagen JPG o PNG de hasta 5 MB.'
     return
@@ -1444,7 +1466,7 @@ function chooseImage (event) {
 }
 
 function pasteImage (event) {
-  if (!sendsWhatsApp.value || !canCompose.value) return
+  if (!externalReply.value || !canCompose.value) return
   const file = Array.from(event.clipboardData?.files || []).find(item => item.type.startsWith('image/'))
   if (!file) return
   event.preventDefault()
@@ -2242,6 +2264,7 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
   border-radius: 8px;
   color: #42626d;
 }
+.attachment-preview span.photo-hint { white-space: normal; }
 .attachment-preview img { width: 56px; height: 48px; object-fit: cover; border-radius: 5px; }
 .attachment-preview span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-input-row {

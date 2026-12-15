@@ -8,6 +8,8 @@ use App\Models\User;
 use App\Services\AIIntentService;
 use App\Services\PromotionPricingService;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -254,12 +256,95 @@ class SupportCaseTest extends TestCase
             && data_get($request['updates'], 'admins.changes.0.messages.1.images') === [$image, $secondImage]);
     }
 
+    private function messengerCase(): SupportCase
+    {
+        config([
+            'services.messenger_webhook.app_secret' => 'test-secret',
+            'services.messenger_webhook.page_id' => '123456789',
+            'services.messenger_webhook.page_access_token' => 'fake-page-token',
+        ]);
+        $this->postMessengerMessages([['mid' => 'inbound', 'text' => '.']], 'test-secret')->assertOk();
+        $this->authenticate(1);
+        return SupportCase::firstOrFail();
+    }
+
+    public function test_messenger_replies_use_page_and_encrypted_recipient_only_once(): void
+    {
+        Http::fake(['graph.facebook.com/*' => Http::response(['message_id' => 'sent'])]);
+        $case = $this->messengerCase();
+        $url = "/api/support/cases/{$case->id}/messenger-replies";
+        $data = ['request_id' => (string) Str::uuid(), 'text' => 'Hola', 'recipient' => '999'];
+        $this->authenticate(3);
+        $this->postJson($url, $data)->assertNotFound();
+        $this->authenticate(1);
+        $this->postJson($url, $data)->assertCreated()->assertJsonPath('messenger_state', 'accepted')
+            ->assertJsonPath('whatsapp_state', null)->assertDontSee('987654321');
+        $this->postJson($url, $data)->assertOk();
+        $this->postJson($url, ['text' => 'Cambio'] + $data)->assertConflict();
+        $this->assertSame('open', $case->refresh()->status);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($r) => $r->url() === 'https://graph.facebook.com/v27.0/123456789/messages'
+            && $r->hasHeader('Authorization', 'Bearer fake-page-token') && $r['recipient']['id'] === '987654321'
+            && $r['messaging_type'] === 'RESPONSE' && $r['message']['text'] === 'Hola');
+    }
+
+    public function test_messenger_private_photo_and_signed_history(): void
+    {
+        Storage::fake('local');
+        Http::fake(['graph.facebook.com/*' => Http::response(['message_id' => 'photo'])]);
+        $case = $this->messengerCase();
+        $url = "/api/support/cases/{$case->id}";
+        $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1CkAAAAASUVORK5CYII=');
+        $data = ['request_id' => (string) Str::uuid(), 'image' => UploadedFile::fake()->createWithContent('foto.png', $png)];
+        $this->postJson("$url/messenger-replies", ['text' => 'Texto'] + $data)->assertUnprocessable();
+        $response = $this->postJson("$url/messenger-replies", $data)->assertCreated()->assertJsonPath('messenger_state', 'accepted');
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($r) => str_contains($r->body(), 'name="filedata"') && str_contains($r->body(), $png)
+            && str_contains($r->body(), '{"id":"987654321"}') && str_contains($r->body(), '"type":"image"'));
+        $link = $response->json('media.url');
+        $this->get($link)->assertOk()->assertHeader('Content-Type', 'image/png');
+        $this->get($link . 'x')->assertForbidden();
+        $this->deleteJson($url)->assertNoContent();
+        $this->assertEmpty(Storage::disk('local')->allFiles('messenger'));
+    }
+
+    public function test_messenger_blocks_closed_missing_credentials_and_expired_replies(): void
+    {
+        Http::fake();
+        $case = $this->messengerCase();
+        $url = "/api/support/cases/{$case->id}/messenger-replies";
+        $data = ['request_id' => (string) Str::uuid(), 'text' => 'Hola'];
+        $case->update(['status' => 'resolved']);
+        $this->postJson($url, $data)->assertUnprocessable();
+        $case->update(['status' => 'open']);
+        config(['services.messenger_webhook.page_access_token' => '']);
+        $this->postJson($url, $data)->assertServiceUnavailable();
+        config(['services.messenger_webhook.page_access_token' => 'fake']);
+        $this->travel(25)->hours();
+        $this->postJson($url, $data)->assertUnprocessable();
+        Http::assertNothingSent();
+    }
+
+    public function test_messenger_distinguishes_rejection_from_uncertain_delivery(): void
+    {
+        Http::fakeSequence()->push(['error' => ['code' => 190]], 400)->push([], 503);
+        $case = $this->messengerCase();
+        $url = "/api/support/cases/{$case->id}/messenger-replies";
+        foreach (['failed', 'unknown'] as $state) {
+            $data = ['request_id' => (string) Str::uuid(), 'text' => 'Hola'];
+            $this->postJson($url, $data)->assertCreated()->assertJsonPath('messenger_state', $state);
+            $this->postJson($url, $data)->assertOk()->assertJsonPath('messenger_state', $state);
+        }
+        Http::assertSentCount(2);
+    }
+
     private function postMessengerMessages(array $messages, string $secret, string $pageId = '123456789')
     {
         $body = json_encode(['object' => 'page', 'entry' => [[
             'id' => $pageId,
             'messaging' => array_map(fn ($message) => [
                 'sender' => ['id' => '987654321'],
+                'timestamp' => now()->timestamp * 1000,
                 'recipient' => ['id' => $pageId],
                 'message' => $message,
             ], $messages),

@@ -127,6 +127,7 @@ Route::group(['middleware' => 'auth:sanctum'], function () {
         Route::delete('cases/{id}', 'destroy')->whereNumber('id');
         Route::post('cases/{id}/messages', 'addMessage')->whereNumber('id');
         Route::post('cases/{id}/whatsapp-replies', 'sendWhatsAppReply')->whereNumber('id');
+        Route::post('cases/{id}/messenger-replies', 'sendMessengerReply')->whereNumber('id');
         Route::patch('cases/{id}/branch', 'assign')->whereNumber('id');
     });
     Route::prefix('support/ai')->controller(\App\Http\Controllers\WhatsAppAiController::class)->middleware('throttle:20,1,support-ai')->group(function () {

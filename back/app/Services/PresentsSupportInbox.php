@@ -82,6 +82,7 @@ trait PresentsSupportInbox
             'text' => $message->text,
             'at' => $message->created_at->toISOString(),
             'whatsapp_state' => $message->whatsapp_state,
+            'messenger_state' => $payload['messenger_state'] ?? null,
             'image' => $payload['image'] ?? null,
             'interactive' => $payload['interactive'] ?? null,
             'media' => $media,

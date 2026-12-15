@@ -6,12 +6,14 @@ use App\Models\Agencia;
 use App\Models\Order;
 use App\Models\SupportCase;
 use App\Models\SupportMessage;
+use App\Services\MessengerReplies;
 use App\Services\PresentsSupportInbox;
 use App\Services\SupportRealtime;
 use App\Services\WhatsAppTestReplies;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 
 class SupportCaseController extends Controller
@@ -161,6 +163,51 @@ class SupportCaseController extends Controller
         $realtime->notify([['id' => $id, 'branch' => $branch, 'message_ids' => [$message->id]]]);
 
         return response()->json($this->message($message, true), 201);
+    }
+
+    public function sendMessengerReply(Request $request, int $id, MessengerReplies $messenger, SupportRealtime $realtime)
+    {
+        $data = $request->validate([
+            'text' => 'nullable|required_without:image|prohibits:image|string|max:2000',
+            'image' => 'nullable|required_without:text|file|image|mimetypes:image/jpeg,image/png|max:5120',
+            'request_id' => 'required|uuid',
+        ], ['text.prohibits' => 'Envía la foto y el texto en mensajes separados.']);
+        $image = $request->file('image');
+        [$reply, $recipient] = DB::transaction(fn () => $messenger->reserve(
+            $this->lockedCase($request, $id), (int) $request->user()->id,
+            $data['request_id'], $data['text'] ?? '', $image
+        ), 3);
+
+        if ($recipient !== null) {
+            $result = $messenger->send($reply, $recipient, $image);
+            $branch = DB::transaction(function () use ($id, $reply, $result) {
+                $case = SupportCase::lockForUpdate()->findOrFail($id);
+                $payload = $result + $reply->payload;
+                if (!empty($result['storage_error'])) {
+                    unset($payload['media']);
+                }
+                $reply->payload = $payload;
+                $reply->save();
+                if ($result['messenger_state'] === 'accepted' && $case->status === 'pending') {
+                    $case->status = 'open';
+                }
+                $case->touch();
+                return $case->agencia_id === null ? null : (int) $case->agencia_id;
+            }, 3);
+            $realtime->notify([['id' => $id, 'branch' => $branch, 'message_ids' => [$reply->id]]]);
+        }
+
+        $response = $this->message($reply, true);
+        if ($response['messenger_state'] === 'failed') {
+            $response['messenger_error'] = !empty($reply->payload['storage_error'])
+                ? 'No se pudo guardar la imagen. Revisa el almacenamiento del servidor.'
+                : match ($reply->payload['code'] ?? 0) {
+                    190 => 'Revisa el token de acceso de la página de Facebook.',
+                    10, 200 => 'Revisa el permiso pages_messaging y la ventana de respuesta de 24 horas.',
+                    default => 'Messenger rechazó el envío. Revisa los permisos y el contenido.',
+                };
+        }
+        return response()->json($response, $recipient === null ? 200 : 201);
     }
 
     public function sendWhatsAppReply(Request $request, int $id, WhatsAppTestReplies $whatsapp, SupportRealtime $realtime)
@@ -357,13 +404,16 @@ class SupportCaseController extends Controller
     {
         abort_unless($this->isAdmin($request), 403);
 
-        $branch = DB::transaction(function () use ($request, $id) {
+        [$branch, $messenger] = DB::transaction(function () use ($request, $id) {
             $case = $this->lockedCase($request, $id);
             $branch = $case->agencia_id;
             $case->delete();
 
-            return $branch === null ? null : (int) $branch;
+            return [$branch === null ? null : (int) $branch, $case->source === 'messenger'];
         }, 3);
+        if ($messenger) {
+            Storage::disk('local')->deleteDirectory("messenger/{$id}");
+        }
         $realtime->notify([['id' => $id, 'branch' => $branch]]);
 
         return response()->noContent();
@@ -393,6 +443,16 @@ class SupportCaseController extends Controller
         $expected = $this->mediaSignature($caseId, $messageId, $mediaId, $expires);
         abort_unless(hash_equals($expected, $sig), 403, 'Firma multimedia inválida.');
 
+        if (isset($payload['messenger_state']) && preg_match('/\Amessenger-[a-f0-9-]{36}\z/', $mediaId)) {
+            $disk = Storage::disk('local');
+            $path = "messenger/{$caseId}/{$mediaId}";
+            abort_unless($disk->exists($path), 404);
+            return $disk->response($path, 'imagen', [
+                'Content-Type' => $payload['media']['mime'],
+                'Cache-Control' => 'private, no-store',
+                'X-Content-Type-Options' => 'nosniff',
+            ]);
+        }
         $fetched = $whatsapp->fetchMedia($mediaId);
         abort_if($fetched === null, 404, 'El archivo multimedia ya no está disponible en WhatsApp.');
 
