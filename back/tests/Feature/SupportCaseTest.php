@@ -69,6 +69,7 @@ class SupportCaseTest extends TestCase
             '2026_11_24_000002_create_whatsapp_ai_events.php',
             '2026_11_30_000001_add_payload_to_support_messages.php',
             '2026_12_11_000001_add_messenger_to_support_inbox.php',
+            '2026_12_14_000001_enable_messenger_ai_settings.php',
         ] as $file) {
             (require database_path('migrations/' . $file))->up();
         }
@@ -254,6 +255,127 @@ class SupportCaseTest extends TestCase
         Http::assertSentCount(1);
         Http::assertSent(fn ($request) => $request->url() === 'http://socket.test/support/notify'
             && data_get($request['updates'], 'admins.changes.0.messages.1.images') === [$image, $secondImage]);
+    }
+
+    private function enableMessengerAutomation(bool $profiles = false, bool $local = false): void
+    {
+        $this->configureCloudflare();
+        config([
+            'services.messenger_webhook.app_secret' => 'test-secret',
+            'services.messenger_webhook.page_id' => '123456789',
+            'services.messenger_webhook.page_access_token' => 'fake-page-token',
+            'services.whatsapp_webhook.bot_enabled' => false,
+        ]);
+        $this->authenticate(1);
+        $this->putJson('/api/support/ai', [
+            'enabled' => false, 'model' => AIIntentService::MODELS[0], 'limit' => 1000,
+            'messenger_enabled' => true, 'messenger_profiles' => $profiles, 'contingency' => $local,
+        ])->assertOk()->assertJsonPath('settings.messenger_enabled', true)->assertJsonPath('enabled', false);
+        Http::preventStrayRequests();
+    }
+
+    public function test_messenger_cloudflare_independent_channel_and_manual_takeover(): void
+    {
+        $this->enableMessengerAutomation();
+        Http::fake([
+            'https://worker.example/events' => Http::response([], 202),
+            'https://graph.facebook.com/v27.0/123456789/messages' => Http::response(['message_id' => 'm1']),
+        ]);
+        foreach (['a', 'b'] as $turn) {
+            $input = [['mid' => $turn, 'text' => '¿Dónde queda Central?']];
+            $this->postMessengerMessages($input, 'test-secret')->assertOk();
+            $this->postMessengerMessages($input, 'test-secret')->assertOk();
+            $event = DB::table('whatsapp_ai_events')->latest('message_id')->first();
+            $this->assertSame('accepted', $event?->state);
+            $auth = ['lease' => (string) Str::uuid(), 'event_id' => $event->id];
+            $this->internal($auth + ['action' => 'claim'])->assertOk()->assertJsonPath('skip', false);
+            $this->internal($auth + ['action' => 'tools', 'topics' => ['direccion']])->assertOk();
+            if ($turn === 'b') {
+                $this->patchJson("/api/support/cases/{$event->case_id}", ['action' => 'manual'])->assertOk();
+            }
+            $this->internal($auth + ['action' => 'finish'])->assertOk()
+                ->assertJsonPath('state', $turn === 'a' ? 'completed' : 'cancelled');
+        }
+        Http::assertSentCount(3);
+        Http::assertSent(fn ($r) => ($r['recipient']['id'] ?? '') === '987654321' && str_contains($r['message']['text'], 'Central'));
+    }
+
+    public function test_messenger_quick_replies_profile_and_human_handoff(): void
+    {
+        $this->enableMessengerAutomation(true, true);
+        Http::fake([
+            'https://graph.facebook.com/v27.0/987654321*' => Http::response(['id' => '987654321',
+                'first_name' => 'Ana', 'last_name' => 'Prueba', 'profile_pic' => 'https://example.fbcdn.net/avatar.jpg']),
+            'https://graph.facebook.com/v27.0/123456789/messages' => Http::response(['message_id' => 'm1']),
+        ]);
+        $this->postMessengerMessages([['mid' => 'hi', 'text' => 'Hola']], 'test-secret')->assertOk();
+        $case = SupportCase::firstOrFail();
+        $this->getJson("/api/support/cases/{$case->id}")->assertOk()->assertJsonPath('name', 'Ana Prueba')
+            ->assertJsonPath('avatar', 'https://example.fbcdn.net/avatar.jpg');
+        Http::assertSent(fn ($r) => in_array('support:greet:products', array_column($r['message']['quick_replies'] ?? [], 'payload')));
+        $this->postMessengerMessages([['mid' => 'talk', 'text' => 'Hablar con alguien',
+            'quick_reply' => ['payload' => 'support:menu:4']]], 'test-secret')->assertOk();
+        $this->assertSame('manual', $case->refresh()->mode);
+        $this->postMessengerMessages([['mid' => 'next', 'text' => 'Hola']], 'test-secret')->assertOk();
+        Http::assertSentCount(3);
+    }
+
+    public function test_messenger_authorized_photo_and_branch_choice_without_profile_access(): void
+    {
+        $this->enableMessengerAutomation(true, true);
+        Http::fake([
+            'https://graph.facebook.com/v27.0/987654321*' => Http::response(['error' => ['code' => 10]], 403),
+            'https://graph.facebook.com/v27.0/123456789/messages' => Http::response(['message_id' => 'm2']),
+        ]);
+        Schema::table('products', fn (Blueprint $table) => $table->string('imagen')->nullable());
+        DB::table('products')->insert([
+            'id' => 45, 'nombre' => 'Protector Labial Hidratante', 'marca' => 'Ejemplo',
+            'activo' => 'ACTIVO', 'whatsapp_classification' => 'non_regulated',
+            'cantidadSucursal1' => 6, 'imagen' => 'https://santidad.example/images/labial.jpg',
+        ]);
+        $this->postMessengerMessages([['mid' => 'product', 'text' => '¿Tienen protector labial?']], 'test-secret')->assertOk();
+        Http::assertSent(fn ($r) => ($r['message']['attachment']['payload']['url'] ?? '') === 'https://santidad.example/images/labial.jpg');
+        Http::assertSent(fn ($r) => in_array('support:branch:1', array_column($r['message']['quick_replies'] ?? [], 'payload')));
+        $this->postMessengerMessages([['mid' => 'branch', 'text' => 'Central', 'quick_reply' => ['payload' => 'support:branch:1']]], 'test-secret')->assertOk();
+        $this->assertStringContainsString('Protector Labial', $this->lastBotText());
+        $this->assertSame('Contacto de Messenger', SupportCase::first()->customer_name);
+    }
+
+    public function test_messenger_hours_prices_and_controlled_products_use_the_shared_policy(): void
+    {
+        $this->enableMessengerAutomation(false, true);
+        Http::fake(['https://graph.facebook.com/v27.0/123456789/messages' => Http::response(['message_id' => 'ok'])]);
+        DB::table('agencias')->where('id', 1)->update(['direccion' => 'Calle de prueba 123', 'horario' => '08:00 a 20:00']);
+        $this->postMessengerMessages([['mid' => 'hours', 'text' => 'Horario de Central']], 'test-secret')->assertOk();
+        $this->assertStringContainsString('08:00 a 20:00', $this->lastBotText());
+        config(['services.whatsapp_webhook.catalog_price_channel' => 'physical']);
+        DB::table('subcategories')->insert(['id' => 49, 'name' => 'Medicamentos Controlados']);
+        DB::table('products')->insert([
+            ['nombre' => 'Protector Umbrella 100 ml', 'marca' => 'Umbrella', 'activo' => 'ACTIVO',
+                'whatsapp_classification' => 'non_regulated', 'cantidadSucursal1' => 4, 'precio' => 60, 'subcategory_id' => null],
+            ['nombre' => 'Producto restringido', 'marca' => 'Ejemplo', 'activo' => 'ACTIVO',
+                'whatsapp_classification' => 'non_regulated', 'cantidadSucursal1' => 12, 'precio' => 91, 'subcategory_id' => 49],
+        ]);
+        $this->mock(PromotionPricingService::class)->shouldReceive('resolve')
+            ->andReturnUsing(fn ($product) => ['precio_venta' => $product->precio]);
+        $this->postMessengerMessages([['mid' => 'price', 'text' => 'Precio de Umbrella 100 ml en Central']], 'test-secret')->assertOk();
+        $this->assertStringContainsString('Bs 60,00', $this->lastBotText());
+        $this->postMessengerMessages([['mid' => 'restricted', 'text' => '¿Tienen Producto restringido en Central?']], 'test-secret')->assertOk();
+        $this->assertStringNotContainsString('91,00', $this->lastBotText());
+        $this->assertSame('manual', SupportCase::first()->mode);
+    }
+
+    public function test_messenger_received_photo_goes_to_person_without_worker_or_exposing_url(): void
+    {
+        $this->enableMessengerAutomation();
+        Http::fake(['https://graph.facebook.com/v27.0/123456789/messages' => Http::response(['message_id' => 'ok'])]);
+        $this->postMessengerMessages([['mid' => 'img', 'attachments' => [
+            ['type' => 'image', 'payload' => ['url' => 'https://example.fbcdn.net/private.png']],
+        ]]], 'test-secret')->assertOk();
+        $this->assertSame('manual', SupportCase::first()->mode);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($r) => !str_contains($r->body(), 'private.png') && !isset($r['message']['quick_replies']));
+        $this->assertDatabaseCount('whatsapp_ai_events', 0);
     }
 
     private function messengerCase(): SupportCase

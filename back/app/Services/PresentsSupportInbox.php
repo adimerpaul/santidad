@@ -15,6 +15,8 @@ trait PresentsSupportInbox
             'id' => $case->id,
             'name' => $case->customer_name,
             'initials' => $this->initials($case->customer_name),
+            'avatar' => $case->source === 'messenger' && app(AIIntentService::class)->settings()['messenger_profiles']
+                ? $case->messenger_avatar : null,
             'branch_id' => $case->agencia_id,
             'branch' => $agencia?->nombre ?? 'Sin asignar',
             'branch_label' => $agencia ? \App\Services\WhatsAppBranchDirectory::friendlyTitle($agencia, 32) : 'Sin asignar',
@@ -39,6 +41,9 @@ trait PresentsSupportInbox
 
     private function botEnabled(SupportCase $case): bool
     {
+        if ($case->source === 'messenger') {
+            return app(AIIntentService::class)->settings()['messenger_enabled'] && filled(config('services.messenger_webhook.page_access_token'));
+        }
         return $case->source === 'whatsapp' && app(\App\Services\WhatsAppSupportBot::class)->enabled();
     }
 

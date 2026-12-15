@@ -18,6 +18,8 @@ class AIIntentService
         });
         return [
             'enabled' => (bool) ($saved['enabled'] ?? config('services.whatsapp_ai.enabled', false)),
+            'messenger_enabled' => (bool) ($saved['messenger_enabled'] ?? false),
+            'messenger_profiles' => (bool) ($saved['messenger_profiles'] ?? false),
             'model' => $saved['model'] ?? config('services.whatsapp_ai.model', self::MODELS[0]),
             'fallback_model' => $saved['fallback_model'] ?? config('services.whatsapp_ai.fallback_model', ''),
             'contingency' => (bool) ($saved['contingency'] ?? false),
@@ -33,20 +35,21 @@ class AIIntentService
             && strlen((string) config('services.whatsapp_ai.shared_secret')) >= 64;
     }
 
-    public function enabled(): bool
+    public function enabled(string $source = 'whatsapp'): bool
     {
         $settings = $this->settings();
-        return $this->configured() && $settings['enabled'] && !$settings['contingency']
+        return $this->configured() && $settings[$source === 'messenger' ? 'messenger_enabled' : 'enabled'] && !$settings['contingency']
             && !Cache::has('whatsapp-cloudflare-circuit');
     }
 
     public function configure(array $settings): void
     {
+        $channels = array_intersect_key($settings, array_flip(['messenger_enabled', 'messenger_profiles']));
         DB::table('whatsapp_ai_settings')->upsert([[
             'id' => 1, 'enabled' => $settings['enabled'], 'model' => $settings['model'],
             'daily_limit' => $settings['limit'], 'fallback_model' => $settings['fallback_model'] ?? '',
             'contingency' => $settings['contingency'] ?? false,
-        ]], ['id'], ['enabled', 'model', 'daily_limit', 'fallback_model', 'contingency']);
+        ] + $channels], ['id'], ['enabled', 'model', 'daily_limit', 'fallback_model', 'contingency', ...array_keys($channels)]);
         Cache::forget('whatsapp-cloudflare-settings');
     }
 

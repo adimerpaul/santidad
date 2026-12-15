@@ -21,10 +21,10 @@ class CloudflareWhatsAppDispatcher
             return false;
         }
         $existing = DB::table('whatsapp_ai_events')->where('message_id', $messageId)->first();
-        if (!$existing && !$this->ai->enabled()) {
+        $case = SupportCase::find($caseId);
+        if (!$case || (!$existing && !$this->ai->enabled($case->source))) {
             return false;
         }
-        $case = SupportCase::find($caseId);
         $message = $case && $this->bot->canRespond($case) ? $this->bot->currentInbound($case, $messageId) : null;
         if (!$message) {
             return true;

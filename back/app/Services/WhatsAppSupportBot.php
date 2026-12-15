@@ -17,6 +17,7 @@ class WhatsAppSupportBot
         private WhatsAppProductCatalog $catalog,
         private WhatsAppReplyComposer $composer,
         private WhatsAppAiToolkit $toolkit,
+        private MessengerReplies $messenger,
     ) {
     }
 
@@ -82,6 +83,10 @@ class WhatsAppSupportBot
                 // Reservar antes de la red impide reenvíos tras un timeout o caída del proceso.
                 $hasPayloadCol = SupportMessage::hasPayloadColumn();
                 $storedImage = $plan['product_image_name'] ?? ($plan['product_image'] ?? null);
+                $isMessenger = $case->source === 'messenger';
+                if ($isMessenger) {
+                    $replies = $this->messenger->format($replies, $plan['product_image'] ?? null, $step === null);
+                }
                 $messages = [];
                 foreach ($replies as $idx => $reply) {
                     $interactive = $reply[1] ?? null;
@@ -92,6 +97,11 @@ class WhatsAppSupportBot
                             'image' => $msgImage,
                             'interactive' => $interactive,
                         ], fn ($v) => $v !== null);
+                    }
+                    if ($isMessenger) {
+                        unset($attrs['whatsapp_state']);
+                        $attrs['payload'] = array_filter(['messenger_state' => 'sending', 'image' => $reply[2] ?? null,
+                            'interactive' => $interactive]);
                     }
                     $message = $case->messages()->create($attrs);
                     $messages[] = [$message->id, $reply[0], $interactive];
@@ -111,6 +121,17 @@ class WhatsAppSupportBot
                     || (int) $fresh->messages()->where('author', 'customer')->max('id') !== $inboundId) {
                     break;
                 }
+                if ($case->source === 'messenger') {
+                    $out = SupportMessage::findOrFail($id);
+                    $result = $this->messenger->send($out, $case->messenger_recipient, null);
+                    $state = $result['messenger_state'];
+                    $out->payload = $result + $out->payload;
+                    $out->save();
+                    if ($state !== 'accepted' && empty($out->payload['image'])) {
+                        break;
+                    }
+                    continue;
+                }
                 $sendImage = $index === 0 ? $imageUrl : null;
                 if ($sendImage && str_starts_with($sendImage, 'https://') && ($interactive['type'] ?? null) === 'list') {
                     // WhatsApp list messages do not support image headers; send product photo first when verified HTTPS URL exists.
@@ -126,13 +147,31 @@ class WhatsAppSupportBot
                     break;
                 }
             }
-            DB::transaction(function () use ($caseId, $original, $reservation, $state) {
+            if ($case->source === 'messenger') {
+                foreach (SupportMessage::whereKey(array_column($reservation['messages'], 0))->get() as $part) {
+                    if (($part->payload['messenger_state'] ?? null) === 'sending') {
+                        $part->payload = ['messenger_state' => 'cancelled'] + $part->payload;
+                        $part->save();
+                    }
+                }
+            }
+            DB::transaction(function () use ($caseId, $original, $reservation, $state, $inboundId) {
                 $case = SupportCase::lockForUpdate()->find($caseId);
                 if (!$case || self::fingerprint($case) !== self::fingerprint($original)) {
                     return;
                 }
                 $plan = $reservation['plan'];
                 $step = $reservation['step'];
+                if ($case->source === 'messenger') {
+                    if ((int) $case->messages()->where('author', 'customer')->max('id') !== $inboundId) {
+                        return;
+                    }
+                    if ($state !== 'accepted') {
+                        $step = null;
+                        $plan['indicator'] = 'human';
+                        $plan['reason'] = 'Revisar el envío de Messenger antes de responder.';
+                    }
+                }
                 if ($case->mode === 'manual') {
                     if ($state === 'accepted') {
                         $case->whatsapp_bot_step = $step;
@@ -194,6 +233,9 @@ class WhatsAppSupportBot
 
     public function canRespond(SupportCase $case): bool
     {
+        if ($case->source === 'messenger') {
+            return $this->messenger->canAutomate($case);
+        }
         if (!$this->enabled() || $case->status === 'resolved'
             || $case->whatsapp_phone_id !== $this->whatsapp->phoneId() || !$case->whatsapp_recipient
             || $case->whatsapp_last_inbound <= now()->timestamp - 86400) {
@@ -209,6 +251,10 @@ class WhatsAppSupportBot
     public function currentInbound(SupportCase $case, int $inboundId): ?SupportMessage
     {
         $inbound = $case->messages()->where('author', 'customer')->latest('id')->first();
+        if ($case->source === 'messenger' && $case->messages()->whereIn('author', ['system', 'agent'])
+            ->where('id', '>', $inboundId)->exists()) {
+            return null;
+        }
 
         return $inbound?->id === $inboundId && !$case->messages()->where('author', 'bot')->where('id', '>', $inboundId)->exists()
             ? $inbound : null;

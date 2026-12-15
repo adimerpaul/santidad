@@ -58,7 +58,7 @@ class WhatsAppAiEvents
                 && !in_array($choice, $aiInformationalChoices, true)
                 && !str_starts_with((string) $choice, 'support:branch:');
             $context = $this->context->project($case, $message->text);
-            $context['local'] = $context['local'] || !$this->ai->enabled()
+            $context['local'] = $context['local'] || !$this->ai->enabled($case->source)
                 || $skipAiForChoice || $payload['location'] !== null;
 
             $initialCall = null;
@@ -117,7 +117,7 @@ class WhatsAppAiEvents
 
         $draftCall = null;
         $budgetDenied = false;
-        if ($reserveDraft && $execution['can_write'] && $this->ai->enabled()) {
+        if ($reserveDraft && $execution['can_write'] && $this->ai->enabled($case->source)) {
             $candidate = (string) Str::uuid();
             if ($this->ai->reserve($candidate, $id)) {
                 $draftCall = $candidate;
@@ -160,7 +160,7 @@ class WhatsAppAiEvents
             DB::table('whatsapp_ai_events')->where('id', $id)->update(['state' => 'cancelled', 'updated_at' => now()]);
             return ['state' => 'cancelled'];
         }
-        if (!$this->ai->enabled()) {
+        if (!$this->ai->enabled($case->source)) {
             $fallback = true;
         }
         $snapshot = $event->plan ? json_decode(Crypt::decryptString($event->plan), true) : null;
@@ -187,9 +187,10 @@ class WhatsAppAiEvents
         $nextInbound = $case->messages()->where('author', 'customer')->where('id', '>', $event->message_id)->min('id');
         $reply = $case->messages()->where('author', 'bot')->where('id', '>', $event->message_id)
             ->when($nextInbound, fn ($query) => $query->where('id', '<', $nextInbound))->latest('id')->first();
-        $state = !$reply ? 'cancelled' : ($reply->whatsapp_state === 'accepted' ? 'completed' : 'failed');
+        $delivery = $case->source === 'messenger' ? ($reply?->payload['messenger_state'] ?? 'unknown') : $reply?->whatsapp_state;
+        $state = !$reply ? 'cancelled' : ($delivery === 'accepted' ? 'completed' : 'failed');
         DB::table('whatsapp_ai_events')->where('id', $id)->update([
-            'state' => $state, 'error' => $reply && $state === 'failed' ? 'whatsapp_' . $reply->whatsapp_state : null,
+            'state' => $state, 'error' => $reply && $state === 'failed' ? $case->source . '_' . $delivery : null,
             'payload' => null, 'plan' => null, 'updated_at' => now(),
         ]);
         if ($reply) {

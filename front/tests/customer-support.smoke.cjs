@@ -292,7 +292,9 @@ async function main () {
     await page.evaluate(() => window.fixtureSignInAsAdmin())
     await page.getByText('Abrir Atención al cliente', { exact: true }).click()
     await page.getByRole('button', { name: 'Control de IA', exact: true }).click()
-    const aiPanel = page.getByRole('dialog').filter({ hasText: 'Inteligencia artificial de WhatsApp' })
+    const aiPanel = page.getByRole('dialog').filter({ hasText: 'Santidad AI · WhatsApp y Messenger' })
+    await aiPanel.getByText('Bot con IA de Messenger').waitFor()
+    await aiPanel.getByText('Consultar nombre y foto de Messenger').waitFor()
     await aiPanel.getByText('IA en pausa', { exact: true }).waitFor()
     assert.equal(await aiPanel.getByText('Ejemplos supervisados', { exact: true }).count(), 0)
     assert.equal(await aiPanel.getByRole('button', { name: 'Probar respuesta' }).count(), 0)
@@ -311,13 +313,15 @@ async function main () {
     await page.locator('.conversation-item').filter({ hasText: 'Cliente web' }).click()
     await page.getByRole('button', { name: 'Enviar por WhatsApp', exact: true }).waitFor()
     const messengerMessage = { id: 30, author: 'customer', text: 'Foto por Messenger', images: ['/logo.png'], at: new Date().toISOString() }
-    Object.assign(supportCase, { source: 'messenger', customer_phone: null, preview: messengerMessage })
+    Object.assign(supportCase, { source: 'messenger', customer_phone: null, preview: messengerMessage, avatar: '/logo.png', bot_enabled: true })
     supportCase.messages.push(messengerMessage)
     const { messages: messengerMessages, ...messengerCase } = supportCase
     await page.evaluate(change => {
       window.fixtureSocket.emit('support_messages', [change.id], { changes: [change] })
     }, { id: messengerCase.id, case: messengerCase, messages: [messengerMessages.at(-1)] })
     await page.locator('.conversation-item').getByText('Messenger', { exact: true }).waitFor()
+    await page.locator('.conversation-item .chat-list-avatar img').first().waitFor()
+    await page.getByRole('button', { name: 'Activar bot', exact: true }).waitFor()
     const photo = page.getByRole('img', { name: 'Imagen enviada por Messenger' })
     await photo.waitFor()
     await photo.click()

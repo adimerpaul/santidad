@@ -21,7 +21,11 @@ class PublishSupportChanges
     public function terminate(Request $request, Response $response): void
     {
         if ($response->isSuccessful()) {
-            $this->realtime->notify($request->attributes->get(self::ATTRIBUTE, []));
+            $changes = $request->attributes->get(self::ATTRIBUTE, []);
+            $this->realtime->notify($changes);
+            if ($changes && $request->is('api/webhooks/messenger')) {
+                app(\App\Services\MessengerInbox::class)->afterReceive($changes);
+            }
         }
     }
 }

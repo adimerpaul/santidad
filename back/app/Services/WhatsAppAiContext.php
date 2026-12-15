@@ -10,7 +10,7 @@ class WhatsAppAiContext
 {
     private const POLICY_LOCAL = ['urgencia', 'farmaceutica', 'manipulacion', 'queja', 'humano', 'seguimiento'];
     private const SAFE_CUSTOMER_PLACEHOLDERS = [
-        'contacto de whatsapp', 'cliente de prueba', 'cliente web', 'cliente comun', 'cliente común',
+        'contacto de whatsapp', 'contacto de messenger', 'cliente de prueba', 'cliente web', 'cliente comun', 'cliente común',
     ];
     private const PROTECTED_WORDS = [
         'central', 'norte', 'sur', 'este', 'oeste', 'casco', 'terminal', 'young', 'bolivar', 'potosi',
@@ -211,6 +211,11 @@ class WhatsAppAiContext
         }
 
         foreach ($recent->take(-6) as $msg) {
+            if ($case->source === 'messenger' && ($msg->author === 'bot'
+                ? ($msg->payload['messenger_state'] ?? null) !== 'accepted'
+                : !empty($msg->payload['messenger_images']))) {
+                continue;
+            }
             $role = $msg->author === 'bot' ? 'assistant' : 'user';
             $content = $role === 'user'
                 ? $this->sanitize((string) $msg->text, $case->customer_name ?? null)

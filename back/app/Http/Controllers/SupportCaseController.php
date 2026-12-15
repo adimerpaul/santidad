@@ -322,6 +322,7 @@ class SupportCaseController extends Controller
             $case = $this->lockedCase($request, $id);
             $action = $data['action'];
             if ($action === 'bot') {
+                abort_if($case->source === 'messenger' && !$this->botEnabled($case), 422, 'Activa Messenger en Control de IA.');
                 abort_if((!$case->agencia_id && !$isAdmin) || $case->status === 'resolved', 422, 'Asigna una sucursal y abre el caso primero.');
             }
             if ($action === 'manual') {
@@ -332,7 +333,7 @@ class SupportCaseController extends Controller
             }
             $wasPendingUnassigned = !$case->agencia_id && $case->status === 'pending';
             $case->mode = $action === 'bot' ? 'bot' : 'manual';
-            if (($case->isDirty('mode') || ($action === 'manual' && $wasPendingUnassigned)) && $case->source === 'whatsapp') {
+            if (($case->isDirty('mode') || ($action === 'manual' && $wasPendingUnassigned)) && in_array($case->source, ['whatsapp', 'messenger'], true)) {
                 $case->whatsapp_bot_step = null;
                 $case->whatsapp_context = null;
                 $case->whatsapp_context_expires_at = null;

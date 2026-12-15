@@ -2,7 +2,7 @@
   <q-dialog :model-value="modelValue" @update:model-value="emit('update:modelValue', $event)">
     <q-card class="ai-panel">
       <q-card-section class="row items-center justify-between">
-        <div class="text-h6">Inteligencia artificial de WhatsApp</div>
+        <div class="text-h6">Santidad AI · WhatsApp y Messenger</div>
         <q-btn flat round dense icon="close" aria-label="Cerrar" v-close-popup />
       </q-card-section>
       <q-card-section v-if="error" class="text-negative" role="alert">{{ error }}</q-card-section>
@@ -13,7 +13,12 @@
         <dl class="ai-metrics">
           <div v-for="item in counters" :key="item.label"><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div>
         </dl>
-        <q-toggle v-model="settings.enabled" label="Usar IA en las respuestas automáticas" :disable="busy" />
+        <div class="text-subtitle2 q-mt-md">Respuestas automáticas</div>
+        <q-toggle v-model="settings.enabled" label="IA de WhatsApp" :disable="busy" />
+        <q-toggle v-model="settings.messenger_enabled" label="Bot con IA de Messenger" color="blue" :disable="busy" />
+        <div class="text-caption">Messenger atenderá chats nuevos y casos resueltos que reciban otro mensaje. Los chats manuales seguirán con el equipo.</div>
+        <q-toggle v-model="settings.messenger_profiles" label="Consultar nombre y foto de Messenger" color="blue" :disable="busy" />
+        <div class="text-caption">Si Meta no permite consultar el perfil, se mostrarán las iniciales. El modelo y el presupuesto se comparten entre canales.</div>
         <q-toggle v-model="settings.contingency" label="Usar bot tradicional por contingencia" :disable="busy" />
         <q-select v-model="settings.model" :options="metrics.models" label="Modelo" outlined dense :disable="busy" />
         <q-select v-model="settings.fallback_model" :options="metrics.models" label="Modelo de respaldo opcional"
@@ -51,7 +56,7 @@ import { computed, ref, watch } from 'vue'
 import SupportAiSimulator from './SupportAiSimulator.vue'
 
 const props = defineProps({ modelValue: Boolean, api: { type: Function, required: true } })
-const emit = defineEmits(['update:modelValue', 'open-catalog'])
+const emit = defineEmits(['update:modelValue', 'open-catalog', 'saved'])
 const metrics = ref(null)
 const settings = ref({})
 const busy = ref(false)
@@ -61,7 +66,7 @@ const pendingEvents = computed(() => Object.entries(metrics.value?.events || {})
   .filter(([state]) => ['pending', 'accepted', 'unknown', 'processing', 'sending'].includes(state))
   .reduce((total, [, count]) => total + Number(count), 0))
 const availability = computed(() => !metrics.value.configured ? 'Cloudflare pendiente de configuración'
-  : (metrics.value.circuit_open ? 'Respaldo local activo' : (metrics.value.enabled ? 'Cloudflare habilitado' : 'IA en pausa')))
+  : (metrics.value.circuit_open || metrics.value.settings.contingency ? 'Respaldo local activo' : (metrics.value.enabled || metrics.value.settings.messenger_enabled ? 'Cloudflare habilitado' : 'IA en pausa')))
 const counters = computed(() => {
   const m = metrics.value
   return [
@@ -111,6 +116,7 @@ function save () {
     await props.api.put('support/ai', settings.value)
     await loadMetrics()
     status.value = 'Ajustes guardados.'
+    emit('saved')
   })
 }
 

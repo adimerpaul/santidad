@@ -141,7 +141,8 @@
             @click="selectChat(chat)"
           >
             <q-avatar size="38px" class="chat-list-avatar" :class="`avatar-tone-${chatTone(chat)}`">
-              {{ chat.initials || '?' }}
+              <img v-if="avatarFor(chat)" :src="chat.avatar" alt="" referrerpolicy="no-referrer" loading="lazy" @error="failedAvatars[chat.id] = chat.avatar">
+              <template v-else>{{ chat.initials || '?' }}</template>
             </q-avatar>
             <div class="conversation-copy">
               <div class="row no-wrap justify-between items-center">
@@ -151,7 +152,7 @@
                   <q-icon v-if="selectedId === chat.id" name="chevron_right" size="16px" class="active-chevron" />
                 </div>
               </div>
-              <p class="chat-preview">{{ cleanPreview(lastMessage(chat)?.text) || chat.order?.number || 'Sin mensajes' }}</p>
+              <p class="chat-preview">{{ previewText(chat) }}</p>
               <div class="tag-row">
                 <span class="tag-chip" :class="`tag-tone-${chatTone(chat)}`">
                   <span class="tag-dot" :class="{ 'pulse-dot': chatTone(chat) === 'new' }" />{{ chatToneLabel(chat) }}
@@ -198,7 +199,10 @@
       <section v-if="selected" class="chat-panel" aria-label="Conversación seleccionada">
         <header class="chat-header">
           <q-btn flat round dense icon="arrow_back" class="mobile-back" aria-label="Volver a conversaciones" @click="clearSelection" />
-          <q-avatar size="36px" class="chat-list-avatar" :class="`avatar-tone-${chatTone(selected)}`">{{ selected.initials }}</q-avatar>
+          <q-avatar size="36px" class="chat-list-avatar" :class="`avatar-tone-${chatTone(selected)}`">
+            <img v-if="avatarFor(selected)" :src="selected.avatar" alt="" referrerpolicy="no-referrer" @error="failedAvatars[selected.id] = selected.avatar">
+            <template v-else>{{ selected.initials }}</template>
+          </q-avatar>
 
           <div class="chat-person">
             <div class="person-top">
@@ -237,7 +241,7 @@
               @click="claimAsAdmin"
             />
             <q-btn
-              v-if="!receivesMessenger && selected.status !== 'resolved' && (demo || isAdmin || selected.mode === 'bot' || selected.branch_id)"
+              v-if="(!receivesMessenger || selected.bot_enabled || selected.mode === 'bot') && selected.status !== 'resolved' && (demo || isAdmin || selected.mode === 'bot' || selected.branch_id)"
               unelevated
               no-caps
               dense
@@ -405,6 +409,7 @@
             <div v-else class="message-row" :class="{ outgoing: message.author !== 'customer' }">
               <q-avatar v-if="message.author !== 'note'" class="message-avatar" :class="avatarClasses[message.author]" aria-hidden="true">
                 <img v-if="message.author === 'whatsapp_app'" :src="businessAvatar" alt="" draggable="false" />
+                <img v-else-if="message.author === 'customer' && avatarFor(selected)" :src="selected.avatar" alt="" referrerpolicy="no-referrer" @error="failedAvatars[selected.id] = selected.avatar">
                 <template v-else-if="message.author === 'customer' && selected.initials">{{ selected.initials }}</template>
                 <template v-else-if="message.author === 'agent' && message.author_initials">{{ message.author_initials }}</template>
                 <q-icon v-else :name="avatarIcons[message.author] || 'person_outline'" />
@@ -505,7 +510,7 @@
                 <details v-if="interactiveOptions(message.interactive).length" class="bubble-interactive" open>
                   <summary class="interactive-summary">
                     <q-icon name="list_alt" size="15px" />
-                    <span>{{ message.interactive?.action?.button || 'Opciones enviadas en WhatsApp' }}</span>
+                    <span>{{ message.interactive?.action?.button || (receivesMessenger ? 'Opciones de Messenger' : 'Opciones enviadas en WhatsApp') }}</span>
                     <span class="interactive-count">{{ interactiveOptions(message.interactive).length }}</span>
                   </summary>
                   <div class="interactive-rows">
@@ -621,7 +626,7 @@
       </section>
     </div>
 
-    <SupportAiPanel v-if="!demo && api && isAdmin" v-model="aiPanelOpen" :api="api" @open-catalog="aiPanelOpen = false; botCatalogOpen = true" />
+    <SupportAiPanel v-if="!demo && api && isAdmin" v-model="aiPanelOpen" :api="api" @saved="refresh" @open-catalog="aiPanelOpen = false; botCatalogOpen = true" />
     <SupportBotCatalogDialog v-if="!demo && api && isAdmin" v-model="botCatalogOpen" :api="api" />
 
     <q-dialog v-model="detailsOpen" position="right">
@@ -816,6 +821,8 @@ const detailsOpen = ref(false)
 const messageList = ref(null)
 const composerInput = ref(null)
 const hiddenImages = ref({})
+const failedAvatars = ref({})
+const avatarFor = chat => chat.avatar && chat.avatar !== failedAvatars.value[chat.id]
 const zoomedImage = ref('')
 const zoomOpen = computed({
   get: () => Boolean(zoomedImage.value),
@@ -945,7 +952,7 @@ function interactiveOptions (interactive) {
 
 function messageStatus (message) {
   if (message.messenger_state) {
-    const states = { accepted: 'Aceptado por Messenger', failed: 'No enviado', sending: 'Enviando por Messenger', unknown: 'Sin confirmar · Revisa Messenger antes de reenviar' }
+    const states = { accepted: 'Aceptado por Messenger', failed: 'No enviado', cancelled: 'Envío cancelado', sending: 'Enviando por Messenger', unknown: 'Sin confirmar · Revisa Messenger antes de reenviar' }
     return ' · ' + (states[message.messenger_state] || 'Sin confirmar')
   }
   if (message.whatsapp_state && whatsappStates[message.whatsapp_state]) return ' · ' + whatsappStates[message.whatsapp_state]
@@ -998,7 +1005,7 @@ const modeTitle = computed(() => {
 })
 
 const assistantIndicator = computed(() => {
-  if (demo.value || selected.value?.status === 'resolved' || selected.value?.source !== 'whatsapp') return ''
+  if (demo.value || selected.value?.status === 'resolved' || !['whatsapp', 'messenger'].includes(selected.value?.source)) return ''
   const indicators = {
     automatic: 'Atención automática',
     ai: 'Asistencia con IA',
@@ -1011,9 +1018,9 @@ const assistantIndicator = computed(() => {
 
 const modeHint = computed(() => {
   if (selected.value?.status === 'resolved') return 'Reabre el caso si necesitas continuar.'
-  if (receivesMessenger.value) return 'Responde por Messenger dentro de las 24 horas del último mensaje del cliente.'
   if (selected.value?.bot_handoff_reason) return selected.value.bot_handoff_reason
   if (selected.value?.mode === 'bot' && selected.value.bot_enabled) return 'Responde automáticamente. Pulsa «Atender yo» para intervenir.'
+  if (receivesMessenger.value) return 'Responde por Messenger dentro de las 24 horas del último mensaje del cliente.'
   if (!demo.value && !selected.value?.branch_id && selected.value?.status === 'pending') return 'Puedes responder directo como Admin o designar una sucursal.'
   if (!demo.value && !selected.value?.branch_id) return 'Solo visible para Administración hasta que designes una sucursal.'
   if (selected.value?.mode === 'bot') return demo.value ? 'Pulsa «Atender yo» para responder manualmente.' : 'Pasa a modo manual para responder.'
@@ -1023,7 +1030,7 @@ const modeHint = computed(() => {
 const placeholder = computed(() => {
   if (selected.value?.status === 'resolved') return 'Reabre la atención para escribir…'
   if (composeKind.value === 'note') return 'Escribe una nota interna para el equipo… (Ctrl + Enter)'
-  if (receivesMessenger.value) return 'Escribe o pega una foto con Ctrl + V…'
+  if (receivesMessenger.value && selected.value.mode === 'manual') return 'Escribe o pega una foto con Ctrl + V…'
   if (!demo.value && !selected.value?.branch_id && !isAdmin.value) return 'Primero designa una sucursal arriba para habilitar la respuesta…'
   if (selected.value?.mode === 'bot') return 'Pulsa «Atender yo» arriba para escribir al cliente…'
   if (!demo.value && !selected.value?.branch_id && isAdmin.value) return 'Escribe tu respuesta como Administrador (o designa una sucursal arriba)…'
@@ -1038,6 +1045,11 @@ const filtered = computed(() => {
     .sort((a, b) => lastMessage(b).at - lastMessage(a).at)
 })
 const lastMessage = chat => chat.preview || chat.messages?.[chat.messages.length - 1]
+function previewText (chat) {
+  const last = lastMessage(chat)
+  const photo = last?.image || last?.images?.length || last?.media?.kind === 'image'
+  return cleanPreview(last?.text) || (photo ? '📷 Imagen' : chat.order?.number || 'Sin mensajes')
+}
 const time = at => new Date(at).toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' })
 const required = value => !!value?.trim() || 'Completa este campo.'
 
@@ -1322,7 +1334,7 @@ function toggleMode () {
     } else {
       const enabled = chat.bot_enabled
       $q.dialog({
-        title: enabled ? 'Activar bot de WhatsApp' : 'Elegir modo bot',
+        title: enabled ? (receivesMessenger.value ? 'Activar bot de Messenger' : 'Activar bot de WhatsApp') : 'Elegir modo bot',
         message: enabled ? 'El bot responderá a los próximos mensajes de este chat.' : 'Se guardará este modo. Las respuestas automáticas están pendientes.',
         cancel: { label: 'Cancelar', flat: true },
         ok: { label: enabled ? 'Activar bot' : 'Guardar modo', color: 'teal-8' }

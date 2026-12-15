@@ -19,6 +19,8 @@ class WhatsAppAiController extends Controller
         $this->allowAdmin($request);
         $data = $request->validate([
             'enabled' => ['required', 'boolean'],
+            'messenger_enabled' => ['sometimes', 'boolean'],
+            'messenger_profiles' => ['sometimes', 'boolean'],
             'model' => ['required', Rule::in(AIIntentService::MODELS)],
             'limit' => ['required', 'integer', 'between:0,1000000'],
             'fallback_model' => ['nullable', Rule::in(AIIntentService::MODELS)],
@@ -27,7 +29,7 @@ class WhatsAppAiController extends Controller
         $ai->configure([
             'enabled' => (bool) $data['enabled'], 'model' => $data['model'], 'limit' => (int) $data['limit'],
             'fallback_model' => $data['fallback_model'] ?? '', 'contingency' => $data['contingency'] ?? false,
-        ]);
+        ] + array_intersect_key($data, array_flip(['messenger_enabled', 'messenger_profiles'])));
 
         return $this->show($request, $ai);
     }
