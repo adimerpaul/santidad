@@ -84,12 +84,9 @@ class MessengerReplies
             $ids = array_column($options, 'id');
             if (in_array('support:greet:products', $ids, true) || in_array('support:menu:1', $ids, true)) {
                 $this->card($parts, $text, [
-                    'support:greet:products' => 'Consultar producto',
-                    'support:greet:branches' => '📍 Ver sucursales',
-                    'support:greet:hours' => '🕒 Ver horarios',
-                ]);
-                $this->card($parts, '¿Necesitas atención personalizada?', [
-                    'support:menu:4' => 'Hablar con alguien', 'support:greet:complaints' => 'Reclamos',
+                    'support:greet:products' => 'Productos',
+                    'support:greet:branches' => 'Sucursales',
+                    'support:greet:more' => 'Más opciones',
                 ]);
                 return $parts;
             }
@@ -102,29 +99,33 @@ class MessengerReplies
                     $text = $this->productSummary($productId, $plan);
                 }
                 if ($choice !== "support:price:$productId" && !preg_match('/\bBs\.?\s*\d/u', $text)) {
-                    $buttons["support:price:$productId"] = '💰 Consultar precio';
+                    $buttons["support:price:$productId"] = 'Precio';
                 }
                 if (empty($plan['availability_directory'])) {
                     $quantity = max(1, (int) ($plan['context']['quantity'] ?? 1));
-                    $buttons["support:stock:$productId:$quantity"] = 'Ver disponibilidad';
+                    $buttons["support:stock:$productId:$quantity"] = 'Disponibilidad';
                 }
-                $buttons['support:menu:4'] = 'Hablar con alguien';
+                $buttons['support:menu:4'] = 'Asesor';
             } elseif ($options) {
-                // Show full names with each group of at most three short buttons.
-                foreach (array_chunk($options, 3, true) as $offset => $group) {
-                    $products = str_starts_with(reset($group)['id'], 'support:prod:');
-                    $body = $products ? 'Elige una presentación' : ($offset ? 'Más opciones' : $text);
-                    $groupButtons = [];
-                    foreach ($group as $i => $option) {
-                        $title = $option['title'];
-                        if ($products) {
-                            $name = $option['description'] ?? $title;
-                            $body .= "\n\n" . ($i + 1) . ". $name · $title";
-                            $title = ($i + 1) . ' · ' . $name;
-                        }
-                        $groupButtons[$option['id']] = $title;
+                // Only the most recent row of quick replies is actionable.
+                $group = array_splice($options, 0, count($options) > 3 ? 2 : 3);
+                $products = str_starts_with($group[0]['id'], 'support:prod:');
+                $body = $products ? 'Elige una presentación' : $text;
+                foreach ($group as $i => $option) {
+                    $title = $option['title'];
+                    if ($products) {
+                        $name = $option['description'] ?? $title;
+                        $body .= "\n\n" . ($i + 1) . ". $name · $title";
+                        $title = 'Opción ' . ($i + 1);
                     }
-                    $this->card($parts, $body, $groupButtons);
+                    $buttons[$option['id']] = $title;
+                }
+                if ($options) {
+                    $buttons['support:next:' . substr(hash('sha256', json_encode($options)), 0, 16)] = 'Ver más';
+                }
+                $this->card($parts, $body, $buttons);
+                if ($options) {
+                    $parts[array_key_last($parts)][1]['remaining'] = $options;
                 }
                 continue;
             } elseif (!$handoff && $last) {
@@ -168,13 +169,7 @@ class MessengerReplies
             $parts[] = [$text, null, null];
             return;
         }
-        $template = array_keys($buttons) !== ['support:menu:4']
-            && array_values($buttons) !== ['Sí', 'No'];
-        if ($template && mb_strlen($text) > 600) {
-            $parts[] = [$text, null, null];
-            $text = '¿Cómo deseas continuar?';
-        }
-        $menu = ['type' => 'button', 'messenger_template' => $template];
+        $menu = ['type' => 'button'];
         foreach ($buttons as $id => $title) {
             $menu['action']['buttons'][] = ['type' => 'reply', 'reply' => [
                 'id' => $id, 'title' => mb_strlen($title) > 20 ? mb_substr($title, 0, 19) . '…' : $title,
@@ -204,13 +199,6 @@ class MessengerReplies
                 $body['message'] = '{"attachment":{"type":"image","payload":{}}}';
             } elseif ($reply->author === 'bot' && !empty($reply->payload['image'])) {
                 $body['message'] = ['attachment' => ['type' => 'image', 'payload' => ['url' => $reply->payload['image']]]];
-            } elseif (!empty($reply->payload['interactive']['messenger_template'])) {
-                $buttons = array_map(fn ($button) => [
-                    'type' => 'postback', 'title' => $button['reply']['title'], 'payload' => $button['reply']['id'],
-                ], $reply->payload['interactive']['action']['buttons']);
-                $body['message'] = ['attachment' => ['type' => 'template', 'payload' => [
-                    'template_type' => 'button', 'text' => $reply->text, 'buttons' => $buttons,
-                ]]];
             } else {
                 $body['message'] = ['text' => $reply->text];
                 foreach ($reply->payload['interactive']['action']['buttons'] ?? [] as $button) {

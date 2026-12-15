@@ -513,7 +513,7 @@
                     <span>{{ message.interactive?.action?.button || (receivesMessenger ? 'Opciones de Messenger' : 'Opciones enviadas en WhatsApp') }}</span>
                     <span class="interactive-count">{{ interactiveOptions(message.interactive).length }}</span>
                   </summary>
-                  <div class="interactive-rows">
+                  <div class="interactive-rows" :class="{ 'messenger-choices': receivesMessenger }">
                     <div v-for="opt in interactiveOptions(message.interactive)" :key="opt.id" class="interactive-row">
                       <q-icon :name="optionIcon(opt.id)" size="16px" class="interactive-row-icon" />
                       <div class="interactive-row-copy">
@@ -922,6 +922,10 @@ function resolveImageUrl (image) {
 }
 
 function optionIcon (id) {
+  if (id === 'support:greet:more' || String(id).startsWith('support:next:')) return 'more_horiz'
+  if (id === 'support:menu:4') return 'support_agent'
+  if (String(id).startsWith('support:price:')) return 'sell'
+  if (String(id).startsWith('support:stock:')) return 'inventory_2'
   if (id === 'support:product:pharmacist') return 'medical_services'
   if (id === 'support:product:hours' || id === 'support:greet:hours') return 'schedule'
   if (id === 'support:product:promotions') return 'local_offer'
@@ -2172,6 +2176,25 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
   border-top: 1px solid #f1effb;
 }
 .interactive-row-icon { color: #0f766e; margin-top: 2px; flex-shrink: 0; }
+.message-bubble:has(.messenger-choices) { min-width: min(390px, calc(100% - var(--message-avatar-size) - 8px)); }
+.interactive-rows.messenger-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 105px), 1fr));
+  gap: 6px;
+  padding: 7px;
+}
+.messenger-choices .interactive-row {
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 4px;
+  border: 1px solid #c7dcfa;
+  background: #f3f8ff;
+  border-radius: 12px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.messenger-choices .interactive-row-icon, .messenger-choices .interactive-row-copy strong { color: #1755a4; }
 .interactive-row-copy { display: flex; flex-direction: column; min-width: 0; }
 .interactive-row-copy strong { font-size: 12px; font-weight: 700; color: #0f172a; line-height: 1.3; }
 .interactive-row-copy span { font-size: 11.5px; color: #475569; line-height: 1.35; }

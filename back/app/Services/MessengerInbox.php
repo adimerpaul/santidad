@@ -105,11 +105,12 @@ class MessengerInbox
 
                 $text = is_string($message['text'] ?? null) ? mb_substr(trim($message['text']), 0, 8000) : '';
                 $images = $this->images($message['attachments'] ?? null);
-                if ($text !== '' || $images !== []) {
+                $choice = $this->choice($message['quick_reply']['payload'] ?? null);
+                if ($text !== '' || $images !== [] || $choice) {
                     yield [
-                        'sender' => $sender, 'id' => $message['mid'], 'text' => $text, 'images' => $images,
+                        'sender' => $sender, 'id' => $message['mid'], 'text' => $text === '' && !$images ? 'Opción seleccionada' : $text, 'images' => $images,
                         'timestamp' => $timestamp ? min(now()->timestamp, intdiv($timestamp, 1000)) : null,
-                        'choice' => $images ? 'support:media:image' : $this->choice($message['quick_reply']['payload'] ?? null),
+                        'choice' => $images ? 'support:media:image' : $choice,
                     ];
                 }
             }
@@ -118,7 +119,7 @@ class MessengerInbox
 
     private function choice(mixed $value): ?string
     {
-        return is_string($value) && preg_match('/\Asupport:(?:menu:[1-4]|(?:branch|prod|price):[1-9]\d{0,17}|stock:[1-9]\d{0,17}:[1-9]\d{0,8}|greet:(?:branches|hours|products|complaints)|product:(?:pharmacist|branches|hours|promotions))\z/', $value)
+        return is_string($value) && preg_match('/\Asupport:(?:menu:[1-4]|next:[a-f0-9]{16}|(?:branch|prod|price):[1-9]\d{0,17}|stock:[1-9]\d{0,17}:[1-9]\d{0,8}|greet:(?:branches|hours|products|complaints|more)|product:(?:pharmacist|branches|hours|promotions))\z/', $value)
             ? $value : null;
     }
 

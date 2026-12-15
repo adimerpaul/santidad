@@ -314,11 +314,17 @@ async function main () {
     await page.getByRole('button', { name: 'Enviar por WhatsApp', exact: true }).waitFor()
     const messengerMessage = { id: 30, author: 'customer', text: 'Foto por Messenger', images: ['/logo.png'], at: new Date().toISOString() }
     Object.assign(supportCase, { source: 'messenger', customer_phone: null, preview: messengerMessage, avatar: '/logo.png', bot_enabled: true })
-    supportCase.messages.push(messengerMessage)
+    const menu = { id: 31, author: 'bot', text: 'Elige una opción', at: new Date().toISOString(),
+      interactive: { type: 'button', action: { buttons: ['Productos', 'Sucursales', 'Más opciones'].map((title, i) => ({ reply: { id: 'option-' + i, title } })) } } }
+    supportCase.messages.push(messengerMessage, menu)
     const { messages: messengerMessages, ...messengerCase } = supportCase
     await page.evaluate(change => {
       window.fixtureSocket.emit('support_messages', [change.id], { changes: [change] })
-    }, { id: messengerCase.id, case: messengerCase, messages: [messengerMessages.at(-1)] })
+    }, { id: messengerCase.id, case: messengerCase, messages: messengerMessages.slice(-2) })
+    const choices = page.locator('.messenger-choices .interactive-row')
+    await choices.first().waitFor()
+    assert.deepEqual(await choices.locator('strong').allTextContents(), ['Productos', 'Sucursales', 'Más opciones'])
+    assert.equal(await choices.evaluateAll(rows => new Set(rows.map(row => row.offsetTop)).size), 1)
     await page.locator('.conversation-item').getByText('Messenger', { exact: true }).waitFor()
     await page.locator('.conversation-item .chat-list-avatar img').first().waitFor()
     await page.getByRole('button', { name: 'Activar bot', exact: true }).waitFor()

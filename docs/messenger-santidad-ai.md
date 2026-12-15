@@ -2,7 +2,16 @@
 
 ## Preparación
 
-La página debe recibir eventos de tipo `messages` y poder responder manualmente con su propio token. Las respuestas rápidas de Messenger vuelven en ese mismo evento. Se conservan las variables del webhook y el Worker de Cloudflare ya configurado. Para los precios se sigue usando `WHATSAPP_CATALOG_PRICE_CHANNEL=physical` y la política de productos autorizados.
+Antes de publicar los botones, abre **Configuración de Messenger API** en Meta.
+
+1. En **Configurar webhooks → Campos de webhook**, mantén `messages` y activa `messaging_postbacks`.
+2. En **Generar identificadores de acceso**, abre las suscripciones de **Farmacias Santidad Divina** y confirma ambos campos. Conserva las demás suscripciones existentes.
+3. Actualiza el backend y publica el frontend para ver la fila en Atención al cliente. Si Messenger ya funcionaba, este cambio conserva el token de página, la URL, el Worker y las variables existentes. No añade migraciones.
+4. Con una cuenta de prueba y el bot activo, envía «Hola». Pulsa **Sucursales** y verifica que la selección aparezca una sola vez en Atención al cliente. Vuelve a saludar y prueba **Productos**. En **Más opciones** encontrarás **Horarios**, **Asesor** y **Reclamos**. Prueba **Asesor** al final porque cambia a modo manual.
+
+Las respuestas rápidas llegan en `messages`. Las tarjetas antiguas usan [messaging_postbacks](https://developers.facebook.com/docs/messenger-platform/reference/webhook-events/messaging_postbacks/). Cuando hay más de tres opciones, **Ver más** abre el siguiente grupo. Para los precios se sigue usando `WHATSAPP_CATALOG_PRICE_CHANNEL=physical` y la política de productos autorizados.
+
+## Instalación inicial
 
 1. Publicar el backend con la migración nueva y ejecutar desde `back` los comandos siguientes.
 

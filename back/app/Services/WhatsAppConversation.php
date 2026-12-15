@@ -54,6 +54,33 @@ class WhatsAppConversation
         $step = $case->whatsapp_bot_step;
         $expired = $case->whatsapp_context_expires_at?->isPast();
         $memory = !$expired ? ($case->whatsapp_context ?? []) : [];
+        if ($case->source === 'messenger' && ($choice === 'support:greet:more' || str_starts_with($choice ?? '', 'support:next:'))) {
+            $text = '¿Cómo podemos ayudarte?';
+            $rows = [
+                ['id' => 'support:greet:hours', 'title' => 'Horarios'],
+                ['id' => 'support:menu:4', 'title' => 'Asesor'],
+                ['id' => 'support:greet:complaints', 'title' => 'Reclamos'],
+            ];
+            if ($choice !== 'support:greet:more') {
+                $last = $case->messages()->where('author', 'bot')->latest('id')->first();
+                $menu = $last?->payload['interactive'] ?? [];
+                $rows = $menu['remaining'] ?? [];
+                if ($expired || !$rows || ($menu['action']['buttons'][2]['reply']['id'] ?? '') !== $choice) {
+                    return $this->greetingSuggestionsPlan([]);
+                }
+                $text = 'Elige una opción';
+                if (str_starts_with($rows[0]['id'], 'support:prod:')) {
+                    $items = collect($rows)->map(fn ($row) => $this->catalog->find((int) substr($row['id'], strlen('support:prod:'))))->filter();
+                    if ($items->isEmpty()) {
+                        return $this->result('Ya no hay más presentaciones disponibles. ¿Qué producto buscas?', []);
+                    }
+                    $rows = $this->buildProductChoiceInteractive($items, max(1, (int) ($memory['quantity'] ?? 1)))['action']['sections'][0]['rows'];
+                }
+            }
+            $plan = $this->result($text, $memory) + ['introduce' => false];
+            $plan['reply'][2] = ['type' => 'list', 'action' => ['sections' => [['rows' => $rows]]]];
+            return $plan;
+        }
         if ($expired && in_array($step, ['branch', 'product', 'order'], true)) {
             $step = 'conversation';
         }
