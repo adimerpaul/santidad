@@ -139,7 +139,18 @@ class WhatsAppSupportBot
                     $sendImage = null;
                 }
                 [$state, $messageId] = $this->whatsapp->send($case->whatsapp_recipient, $text, $interactive, $sendImage);
-                if (($interactive !== null || $sendImage !== null) && $state === 'failed') {
+                if ($state === 'failed' && ($interactive['type'] ?? '') === 'carousel') {
+                    // Solo ante rechazo explícito. Un timeout podría corresponder a un envío aceptado.
+                    $fallback = $reservation['plan']['reply'][2];
+                    $text = $fallback['body']['text'];
+                    [$state, $messageId] = $this->whatsapp->send($case->whatsapp_recipient, $text, $fallback);
+                    if (SupportMessage::hasPayloadColumn()) {
+                        $out = SupportMessage::findOrFail($id);
+                        $out->text = $text;
+                        $out->payload = ['interactive' => $fallback];
+                        $out->save();
+                    }
+                } elseif (($interactive !== null || $sendImage !== null) && $state === 'failed') {
                     [$state, $messageId] = $this->whatsapp->send($case->whatsapp_recipient, $text);
                 }
                 SupportMessage::whereKey($id)->update(['whatsapp_state' => $state, 'whatsapp_message_id' => $messageId]);

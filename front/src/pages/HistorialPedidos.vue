@@ -146,7 +146,7 @@
           binary-state-sort
           flat
           bordered
-          :rows-per-page-options="[10, 25, 50]"
+          :rows-per-page-options="[10, 15, 25, 50]"
         >
           <template v-slot:no-data>
             <div class="full-width row flex-center text-grey q-gutter-sm q-py-xl">
@@ -930,7 +930,7 @@ export default {
 
       pagination: {
         page: 1,
-        rowsPerPage: 10,
+        rowsPerPage: 15,
         rowsNumber: 0
       },
 

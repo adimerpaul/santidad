@@ -503,9 +503,16 @@
                 <div v-if="receivesMessenger && message.interactive?.type === 'messenger_carousel'"
                      class="messenger-carousel" role="region" aria-label="Tarjetas enviadas por Messenger" tabindex="0">
                   <section v-for="(panel, index) in message.interactive.elements" :key="index" class="messenger-panel">
+                    <img v-if="panel.image_url?.startsWith('https://')" class="messenger-cover"
+                         :src="panel.image_url" alt="" loading="lazy" decoding="async" @error="$event.target.hidden = true" />
                     <strong>{{ panel.title }}</strong>
                     <span>{{ panel.subtitle }}</span>
-                    <div v-for="button in panel.buttons" :key="button.payload" class="messenger-action">{{ button.title }}</div>
+                    <div v-for="button in panel.buttons" :key="button.payload || button.url" class="messenger-action">
+                      <a v-if="button.type === 'web_url' && button.url?.startsWith('https://')" :href="button.url" target="_blank" rel="noopener noreferrer">
+                        {{ button.title }} <q-icon name="open_in_new" size="14px" />
+                      </a>
+                      <template v-else>{{ button.title }}</template>
+                    </div>
                   </section>
                 </div>
                 <p v-else-if="message.author === 'bot'">
@@ -515,6 +522,7 @@
                   </template>
                 </p>
                 <p v-else-if="message.text">{{ message.text }}</p>
+                <WhatsAppCarousel v-if="message.interactive?.type === 'carousel'" :cards="message.interactive.action.cards" />
                 <template v-if="receivesMessenger && message.interactive?.type === 'messenger_buttons'">
                   <div v-for="button in message.interactive.buttons" :key="button.payload" class="messenger-action">{{ button.title }}</div>
                 </template>
@@ -773,6 +781,7 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { useCounterStore } from 'stores/example-store'
 import { createDemoConversations, quickReplies } from 'src/features/customer-support/demo'
 import { isSupportSoundMuted, playSupportChime, setSupportSoundMuted } from 'src/features/customer-support/sound'
+import WhatsAppCarousel from 'src/features/customer-support/WhatsAppCarousel.vue'
 import SupportAiPanel from 'src/features/customer-support/SupportAiPanel.vue'
 import SupportBotCatalogDialog from 'src/features/customer-support/SupportBotCatalogDialog.vue'
 
@@ -2210,6 +2219,15 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
   font-size: 15px;
 }
 .messenger-panel > span { flex: 1; margin: 3px 0 6px; color: #516479; font-size: 13px; }
+.messenger-cover {
+  width: calc(100% + 24px);
+  aspect-ratio: 1200 / 630;
+  object-fit: cover;
+  margin: -12px -12px 12px;
+  border-radius: 14px 14px 0 0;
+}
+.messenger-action a { display: block; color: inherit; text-decoration: none; }
+.messenger-action a:hover { text-decoration: underline; }
 .messenger-action {
   padding: 8px;
   margin-top: 6px;

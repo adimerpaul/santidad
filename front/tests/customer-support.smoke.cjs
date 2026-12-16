@@ -30,11 +30,23 @@ async function main () {
     const base = `http://127.0.0.1:${server.httpServer.address().port}`
     await page.route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : route.abort())
     let supportCase
+    const carousel = { type: 'carousel', action: { cards: [
+      ['Consultar producto', 'Ver sucursales'], ['Ver promociones', 'Hablar Farmacéutico'], ['Tienda en línea', 'App para Android']
+    ].map((labels, i) => ({
+      card_index: i, body: { text: '*Grupo ' + i + '*' },
+      action: { buttons: labels.map(title => ({ quick_reply: { id: title === 'App para Android' ? 'support:greet:android' : title, title } })) }
+    })) } }
     await page.route('**/api/support/**', async route => {
       const request = route.request()
       const pathname = new URL(request.url()).pathname
       const method = request.method()
       if (pathname.endsWith('/support/ai/preview') && method === 'POST') {
+        if (request.postDataJSON().question === 'Hola') {
+          return route.fulfill({ json: { replies: [{ text: 'Bienvenido', interactive: carousel }], engine: 'traditional', intents: [], resolved_intents: [], tools: [], usage: [], latency_ms: 1 } })
+        }
+        if (request.postDataJSON().choice === 'support:greet:android') {
+          return route.fulfill({ json: { replies: [{ text: 'Enlace de prueba' }], engine: 'traditional', intents: [], resolved_intents: [], tools: [], usage: [], latency_ms: 1 } })
+        }
         assert.equal(request.postDataJSON().question, 'Horario de Central')
         return route.fulfill({
           json: {
@@ -280,6 +292,10 @@ async function main () {
       await directory.screenshot({ path: path.join(process.env.SUPPORT_SCREENSHOT_DIR, 'directorio-sucursales.png') })
       await page.setViewportSize({ width: 1440, height: 1000 })
     }
+    supportCase.messages.push({ id: 7, author: 'bot', text: 'Bienvenido', interactive: carousel, at: new Date().toISOString() })
+    await page.evaluate(() => window.fixtureSocket.emit('support_messages', [1]))
+    await page.locator('.wa-carousel section').nth(2).waitFor()
+    assert.equal(await page.locator('.wa-carousel section span').count(), 6)
     await page.getByRole('textbox', { name: 'Escribir respuesta', exact: true }).fill('Borrador antes de navegar')
     await page.getByText('Ir a otra página', { exact: true }).click()
     const leaveDialog = page.getByRole('dialog').filter({ hasText: 'Hay borradores pendientes' })
@@ -300,6 +316,10 @@ async function main () {
     assert.equal(await aiPanel.getByRole('button', { name: 'Probar respuesta' }).count(), 0)
     await aiPanel.getByRole('button', { name: 'Probar conexión' }).click()
     await aiPanel.getByText('Cloudflare respondió.', { exact: true }).waitFor()
+    await aiPanel.getByLabel('Mensaje de prueba').fill('Hola')
+    await aiPanel.getByRole('button', { name: 'Enviar', exact: true }).click()
+    await aiPanel.getByRole('button', { name: 'App para Android', exact: true }).click()
+    await aiPanel.getByText('Enlace de prueba', { exact: true }).first().waitFor()
     await aiPanel.getByLabel('Mensaje de prueba').fill('Horario de Central')
     await aiPanel.getByRole('button', { name: 'Enviar', exact: true }).click()
     await aiPanel.locator('.bubble.reply').filter({ hasText: /^Central abre a las 08:00\.$/ }).waitFor()
@@ -316,15 +336,28 @@ async function main () {
     Object.assign(supportCase, { source: 'messenger', customer_phone: null, preview: messengerMessage, avatar: '/logo.png', bot_enabled: true })
     const menu = { id: 31, author: 'bot', text: 'Elige una opción', at: new Date().toISOString(),
       interactive: { type: 'messenger_carousel', elements: [
-        ['Consultar producto', 'Ver sucursales', 'Ver horarios'], ['Ver promociones', 'Hablar con un asesor', 'Reclamos']
+        ['Consultar producto', 'Ver sucursales', 'Ver horarios'], ['Ver promociones', 'Hablar Farmacéutico', 'Reclamos']
       ].map((labels, i) => ({ title: 'Grupo ' + i, subtitle: 'Elige una opción', buttons: labels.map(title => ({ payload: title, title })) })) } }
+    menu.interactive.elements.push({ title: 'Santidad Divina en línea', subtitle: 'Accesos directos',
+      buttons: ['Tienda en línea', 'App para Android', 'Ver Facebook'].map((title, i) => ({ type: 'web_url', title, url: 'https://example.org/' + i })) })
+    const covers = ['consultas', 'atencion', 'en-linea']
+    await page.route('https://assets.example.org/messenger/*', route => {
+      const file = path.basename(route.request().url())
+      return route.fulfill({ path: path.resolve(root, '../back/public/messenger', file), contentType: 'image/jpeg' })
+    })
+    menu.interactive.elements.forEach((item, i) => { item.image_url = 'https://assets.example.org/messenger/' + covers[i] + '.jpg' })
     supportCase.messages.push(messengerMessage, menu)
     const { messages: messengerMessages, ...messengerCase } = supportCase
     await page.evaluate(change => {
       window.fixtureSocket.emit('support_messages', [change.id], { changes: [change] })
     }, { id: messengerCase.id, case: messengerCase, messages: messengerMessages.slice(-2) })
     const panels = page.locator('.messenger-carousel .messenger-panel')
-    await panels.nth(1).waitFor()
+    await panels.nth(2).waitFor()
+    const coversInChat = panels.locator('.messenger-cover')
+    assert.equal(await coversInChat.count(), 3)
+    await coversInChat.evaluateAll(images => Promise.all(images.map(image => image.decode())))
+    assert.equal(await coversInChat.evaluateAll(images => images.every(img => img.naturalWidth === 1200 && img.naturalHeight === 630)), true)
+    assert.deepEqual(await panels.nth(2).locator('a').evaluateAll(links => links.map(a => a.href)), ['https://example.org/0', 'https://example.org/1', 'https://example.org/2'])
     assert.equal(await panels.evaluateAll(items => items[1].offsetLeft > items[0].offsetLeft && items[0].offsetTop === items[1].offsetTop), true)
     for (const panel of await panels.all()) {
       assert.equal(await panel.locator('.messenger-action').evaluateAll(items => new Set(items.map(item => item.offsetTop)).size), 3)

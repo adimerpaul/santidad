@@ -314,14 +314,25 @@ class SupportCaseTest extends TestCase
             ->assertJsonPath('avatar', 'https://example.fbcdn.net/avatar.jpg');
         Http::assertSent(function ($r) {
             $payload = $r['message']['attachment']['payload'] ?? [];
-            return ($payload['template_type'] ?? '') === 'generic' && count($payload['elements']) === 2
+            return ($payload['template_type'] ?? '') === 'generic' && count($payload['elements']) === 3
+                && array_column($payload['elements'], 'image_url') === [
+                    secure_asset('messenger/consultas.jpg'), secure_asset('messenger/atencion.jpg'), secure_asset('messenger/en-linea.jpg'),
+                ]
                 && array_column($payload['elements'][0]['buttons'], 'payload') === ['support:greet:products', 'support:greet:branches', 'support:greet:hours']
-                && array_column($payload['elements'][1]['buttons'], 'payload') === ['support:product:promotions', 'support:menu:4', 'support:greet:complaints'];
+                && array_column($payload['elements'][1]['buttons'], 'payload') === ['support:product:promotions', 'support:product:pharmacist', 'support:greet:complaints']
+                && $payload['elements'][1]['buttons'][1]['title'] === 'Hablar Farmacéutico'
+                && array_column($payload['elements'][2]['buttons'], 'type') === ['web_url', 'web_url', 'web_url']
+                && array_column($payload['elements'][2]['buttons'], 'url') === [
+                    'https://farmaciasantidaddivina.com/',
+                    'https://play.google.com/store/apps/details?id=com.adimer.san2',
+                    'https://www.facebook.com/123456789',
+                ];
         });
-        $this->postMessengerButton('talk', 'support:menu:4', 'Hablar con alguien');
-        $this->postMessengerButton('talk', 'support:menu:4', 'Hablar con alguien');
+        $this->postMessengerButton('talk', 'support:product:pharmacist', 'Hablar Farmacéutico');
+        $this->postMessengerButton('talk', 'support:product:pharmacist', 'Hablar Farmacéutico');
         $this->assertSame(2, $case->messages()->where('author', 'customer')->count());
         $this->assertSame('manual', $case->refresh()->mode);
+        $this->assertStringContainsString('Profesional Farmacéutico', $case->whatsapp_handoff_reason);
         $this->postMessengerMessages([['mid' => 'next', 'text' => 'Hola']], 'test-secret')->assertOk();
         Http::assertSentCount(4);
     }
@@ -758,6 +769,60 @@ class SupportCaseTest extends TestCase
             ->assertJsonPath('data.0.preview.text', 'Mensaje nuevo');
     }
 
+    public function test_whatsapp_carousel_routes_all_six_buttons(): void
+    {
+        config(['services.whatsapp_webhook.bot_enabled' => true, 'services.whatsapp_webhook.access_token' => 'test-token']);
+        Http::preventStrayRequests();
+        Http::fake(['https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.bot']]])]);
+        $this->postWhatsAppText('wamid.welcome', 'Hola')->assertOk();
+        $cards = Http::recorded()->first()[0]['interactive']['action']['cards'];
+        $this->assertCount(3, $cards);
+        $expected = [
+            'support:greet:products' => 'qué producto',
+            'support:greet:branches' => 'Central',
+            'support:product:promotions' => 'promocion',
+            'support:product:pharmacist' => 'Farmacéutico',
+            'support:greet:store' => 'https://farmaciasantidaddivina.com/',
+            'support:greet:android' => 'https://play.google.com/store/apps/details?id=com.adimer.san2',
+        ];
+        $i = 0;
+        foreach ($cards as $card) {
+            $this->assertSame('cta_url', $card['type']);
+            $this->assertStringStartsWith('https://', $card['header']['image']['link']);
+            $this->assertCount(2, $card['action']['buttons']);
+            foreach ($card['action']['buttons'] as $button) {
+                $this->assertSame('quick_reply', $button['type']);
+                $id = $button['quick_reply']['id'];
+                $this->assertSame(array_keys($expected)[$i], $id);
+                $sender = '5917000001' . $i;
+                $this->postWhatsAppText("wamid.option.$i", $button['quick_reply']['title'], choice: $id, sender: $sender)->assertOk();
+                $case = SupportCase::latest('id')->firstOrFail();
+                $this->assertSame($sender, $case->whatsapp_recipient);
+                $this->assertStringContainsStringIgnoringCase($expected[$id], $case->messages()->where('author', 'bot')->pluck('text')->implode(' '), $id);
+                if ($id === 'support:product:pharmacist') {
+                    $this->assertSame('manual', $case->mode);
+                }
+                $i++;
+            }
+        }
+    }
+
+    public function test_whatsapp_carousel_falls_back_only_on_rejection(): void
+    {
+        config(['services.whatsapp_webhook.bot_enabled' => true, 'services.whatsapp_webhook.access_token' => 'test-token']);
+        Http::preventStrayRequests();
+        Http::fake(['https://graph.facebook.com/*' => Http::sequence()
+            ->push(['error' => ['code' => 131009]], 400)
+            ->push(['messages' => [['id' => 'wamid.list']]])
+            ->push([], 408)]);
+        $this->postWhatsAppText('wamid.rejected', 'Hola')->assertOk();
+        Http::assertSentCount(2);
+        $this->assertSame('list', Http::recorded()[1][0]['interactive']['type']);
+        $this->assertSame('list', SupportCase::first()->messages()->where('author', 'bot')->first()->payload['interactive']['type']);
+        $this->postWhatsAppText('wamid.timeout', 'Hola', sender: '59170000012')->assertOk();
+        Http::assertSentCount(3);
+    }
+
     public function test_whatsapp_bot_uses_active_branches_and_hands_product_requests_to_the_team(): void
     {
         config(['services.whatsapp_webhook.bot_enabled' => true, 'services.whatsapp_webhook.access_token' => 'test-graph-token']);
@@ -773,10 +838,8 @@ class SupportCaseTest extends TestCase
         $this->postWhatsAppText('wamid.greet', 'Hola')->assertOk();
         Http::assertSentCount(1);
         Http::assertSent(fn ($request) => $request['type'] === 'interactive'
-            && $request['interactive']['type'] === 'list'
-            && ($request['interactive']['body']['text'] ?? '') === "¡Hola! 😊 Qué gusto saludarte, bienvenido a *Farmacias Santidad Divina*.\n¿En qué podemos ayudarte?"
-            && array_column($request['interactive']['action']['sections'][0]['rows'] ?? [], 'id')
-                === ['support:greet:branches', 'support:greet:hours', 'support:greet:products', 'support:greet:complaints']);
+            && $request['interactive']['type'] === 'carousel'
+            && array_column($request['interactive']['action']['cards'], 'card_index') === [0, 1, 2]);
         $this->postWhatsAppText('wamid.open-menu', 'menú')->assertOk();
         Http::assertSentCount(3);
         Http::assertSent(fn ($request) => $request['type'] === 'interactive'
@@ -2027,16 +2090,13 @@ class SupportCaseTest extends TestCase
         $greetRes = $this->postJson('/api/support/ai/preview', $greetSession + ['question' => 'hola'])
             ->assertOk()
             ->assertJsonPath('handoff', false)
-            ->assertJsonPath('replies.0.interactive.type', 'list');
-        $this->assertSame(
-            ['support:greet:branches', 'support:greet:hours', 'support:greet:products', 'support:greet:complaints'],
-            collect($greetRes->json('replies.0.interactive.action.sections.0.rows'))->pluck('id')->all()
-        );
+            ->assertJsonPath('replies.0.interactive.type', 'carousel')
+            ->assertJsonCount(3, 'replies.0.interactive.action.cards');
         // Customer can ignore suggestions and ask freely, then say "buenas tardes" again and get the suggestions again
         $this->postJson('/api/support/ai/preview', $greetSession + ['question' => 'tiene antigripla lch?'])
             ->assertOk()->assertJsonPath('handoff', false);
         $greetAgain = $this->postJson('/api/support/ai/preview', $greetSession + ['question' => 'buenas tardes'])
-            ->assertOk()->assertJsonPath('replies.0.interactive.type', 'list');
+            ->assertOk()->assertJsonPath('replies.0.interactive.type', 'carousel');
         $this->assertStringContainsString('¿En qué podemos ayudarte?', $greetAgain->json('replies.0.text'));
         $this->postJson('/api/support/ai/preview', $greetSession + ['question' => 'Ver sucursales', 'choice' => 'support:greet:branches'])
             ->assertOk()->assertJsonPath('handoff', false)->assertSee('CASA MATRIZ - VELASCO');
@@ -3313,7 +3373,7 @@ class SupportCaseTest extends TestCase
     private function postWhatsAppText(string $messageId, string $text, string $phoneId = '123456789', bool $fromApp = false, ?string $choice = null, string $sender = '59170000000')
     {
         $secret = 'whatsapp-test-secret';
-        $replyType = str_starts_with($choice ?? '', 'support:menu:') ? 'button_reply' : 'list_reply';
+        $replyType = preg_match('/^support:(menu|greet|product):/', $choice ?? '') ? 'button_reply' : 'list_reply';
         $content = $choice === null
             ? ['type' => 'text', 'text' => ['body' => $text]]
             : ['type' => 'interactive', 'interactive' => ['type' => $replyType, $replyType => ['id' => $choice, 'title' => $text]]];

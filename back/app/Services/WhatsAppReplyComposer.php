@@ -24,6 +24,14 @@ class WhatsAppReplyComposer
             $text = "Con gusto.\n\n" . $text;
         }
 
+        if ($case->source !== 'messenger' && ($interactive['type'] ?? '') === 'list'
+            && in_array('support:greet:products', array_column($interactive['action']['sections'][0]['rows'] ?? [], 'id'), true)) {
+            if (!str_contains(mb_strtolower($text), 'desliz') && mb_strlen($text) <= 970) {
+                $text .= "\n\nDesliza para ver las opciones.";
+            }
+            $interactive = $this->greetingCarousel($text);
+        }
+
         if (!empty($plan['availability_directory']) && $interactive === null && mb_strlen($text) > 760) {
             $parts = [];
             $current = '';
@@ -42,6 +50,45 @@ class WhatsAppReplyComposer
         }
 
         return [$step, [[$text, $interactive], ...$followUps]];
+    }
+
+    private function greetingCarousel(string $text): array
+    {
+        $groups = [
+            ['consultas', 'Consultas frecuentes', [
+                'support:greet:products' => 'Consultar producto',
+                'support:greet:branches' => 'Ver sucursales',
+            ]],
+            ['atencion', 'Promociones y ayuda', [
+                'support:product:promotions' => 'Ver promociones',
+                'support:product:pharmacist' => 'Hablar Farmacéutico',
+            ]],
+            ['en-linea', 'Santidad Divina en línea', [
+                'support:greet:store' => 'Tienda en línea',
+                'support:greet:android' => 'App para Android',
+            ]],
+        ];
+        $cards = [];
+        foreach ($groups as $index => [$cover, $title, $options]) {
+            $path = "messenger/{$cover}.jpg";
+            $url = secure_asset($path);
+            if (!is_file(public_path($path)) || in_array(parse_url($url, PHP_URL_HOST), ['localhost', '127.0.0.1', '::1'], true)) {
+                $url = 'https://farmaciasantidaddivina.com/tienda/logo.png';
+            }
+            $buttons = [];
+            foreach ($options as $id => $label) {
+                $buttons[] = ['type' => 'quick_reply', 'quick_reply' => ['id' => $id, 'title' => $label]];
+            }
+            // Formato de tarjeta validado en Graph v27 con dos respuestas rápidas.
+            $cards[] = [
+                'card_index' => $index, 'type' => 'cta_url',
+                'header' => ['type' => 'image', 'image' => ['link' => $url]],
+                'body' => ['text' => "*{$title}*"],
+                'action' => ['buttons' => $buttons],
+            ];
+        }
+
+        return ['type' => 'carousel', 'body' => ['text' => $text], 'action' => ['cards' => $cards]];
     }
 
     public function context(?array $plan, ?string $step): array

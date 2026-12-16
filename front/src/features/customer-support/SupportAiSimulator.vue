@@ -24,6 +24,8 @@
             <template
               v-for="(part, partIndex) in reply.text.split(/\*([^*\n]+)\*/g)" :key="partIndex"
             ><strong v-if="partIndex % 2">{{ part }}</strong><template v-else>{{ part }}</template></template>
+            <WhatsAppCarousel v-if="reply.interactive?.type === 'carousel'" :cards="reply.interactive.action.cards"
+                              simulate :disabled="busy || handoff || index !== turns.length - 1" @choose="chooseOption" />
             <div v-if="interactiveOptions(reply.interactive).length" class="interactive-options q-mt-sm">
               <div class="text-caption text-teal-9 text-weight-medium interactive-label">
                 {{ reply.interactive?.action?.button || 'Selecciona una opción:' }}
@@ -83,6 +85,7 @@
 
 <script setup>
 import { nextTick, ref } from 'vue'
+import WhatsAppCarousel from './WhatsAppCarousel.vue'
 
 const props = defineProps({ api: { type: Function, required: true } })
 const session = ref(crypto.randomUUID())

@@ -101,9 +101,12 @@ class WhatsAppTestWebhookController extends Controller
                         'button_reply' => data_get($message, 'interactive.button_reply'),
                         default => null,
                     } : null;
+                    if (!$fromApp && $type === 'button') {
+                        $reply = ['id' => data_get($message, 'button.payload'), 'title' => data_get($message, 'button.text')];
+                    }
                     $choice = $reply['id'] ?? null;
                     $choice = is_string($choice) && preg_match(
-                        '/\Asupport:(?:menu:[1-4]|branch:[1-9][0-9]{0,17}|prod:[1-9][0-9]{0,17}|greet:(?:branches|hours|products|complaints)|product:(?:pharmacist|branches|hours|promotions))\z/',
+                        '/\Asupport:(?:menu:[1-4]|branch:[1-9][0-9]{0,17}|prod:[1-9][0-9]{0,17}|greet:(?:branches|hours|products|complaints|store|android)|product:(?:pharmacist|branches|hours|promotions))\z/',
                         $choice
                     ) ? $choice : null;
                     $location = !$fromApp && $type === 'location' ? $this->location($message['location'] ?? null) : null;

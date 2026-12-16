@@ -54,6 +54,12 @@ class WhatsAppConversation
         $step = $case->whatsapp_bot_step;
         $expired = $case->whatsapp_context_expires_at?->isPast();
         $memory = !$expired ? ($case->whatsapp_context ?? []) : [];
+        if (in_array($choice, ['support:greet:store', 'support:greet:android'], true)) {
+            $link = $choice === 'support:greet:store'
+                ? "Visita nuestra tienda en línea\nhttps://farmaciasantidaddivina.com/"
+                : "Descarga nuestra app para Android\nhttps://play.google.com/store/apps/details?id=com.adimer.san2";
+            return $this->result($link, $memory) + ['introduce' => false, 'skip_ai_rewrite' => true];
+        }
         if ($case->source === 'messenger' && ($choice === 'support:greet:more' || str_starts_with($choice ?? '', 'support:next:'))) {
             $text = '¿Cómo podemos ayudarte?';
             $rows = [

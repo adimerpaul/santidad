@@ -85,16 +85,25 @@ class MessengerReplies
             if (in_array('support:greet:products', $ids, true) || in_array('support:menu:1', $ids, true)) {
                 $this->card($parts, $text, []);
                 $parts[] = $this->carousel([
-                    $this->panel('Consultas frecuentes', 'Elige una opción o desliza para ver más.', [
+                    $this->panel('Consultas frecuentes', 'Busca un producto o encuentra tu sucursal. Desliza para ver más.', [
                         'support:greet:products' => 'Consultar producto',
                         'support:greet:branches' => 'Ver sucursales',
                         'support:greet:hours' => 'Ver horarios',
-                    ]),
-                    $this->panel('Promociones y ayuda', 'Consulta las ofertas o habla con nuestro equipo.', [
+                    ]) + $this->cover('consultas'),
+                    $this->panel('Promociones y ayuda', 'Conoce las ofertas o consulta con un profesional farmacéutico.', [
                         'support:product:promotions' => 'Ver promociones',
-                        'support:menu:4' => 'Hablar con un asesor',
+                        'support:product:pharmacist' => 'Hablar Farmacéutico',
                         'support:greet:complaints' => 'Reclamos',
-                    ]),
+                    ]) + $this->cover('atencion'),
+                    [
+                        'title' => 'Santidad Divina en línea',
+                        'subtitle' => 'Compra en la web, descarga la app o síguenos en Facebook.',
+                        'buttons' => [
+                            ['type' => 'web_url', 'title' => 'Tienda en línea', 'url' => 'https://farmaciasantidaddivina.com/'],
+                            ['type' => 'web_url', 'title' => 'App para Android', 'url' => 'https://play.google.com/store/apps/details?id=com.adimer.san2'],
+                            ['type' => 'web_url', 'title' => 'Ver Facebook', 'url' => 'https://www.facebook.com/' . config('services.messenger_webhook.page_id')],
+                        ],
+                    ] + $this->cover('en-linea'),
                 ]);
                 return $parts;
             }
@@ -155,6 +164,12 @@ class MessengerReplies
             $text .= $price ? "\n💰 Precio: Bs $price" : "\nEl equipo puede confirmarte el precio.";
         }
         return $text;
+    }
+
+    private function cover(string $name): array
+    {
+        $path = "messenger/{$name}.jpg";
+        return is_file(public_path($path)) ? ['image_url' => secure_asset($path)] : [];
     }
 
     private function panel(string $title, string $subtitle, array $buttons): array
