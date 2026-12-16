@@ -266,17 +266,93 @@ class WhatsAppTestWebhookController extends Controller
             $threadKey = hash('sha256', $event['phone_number_id'] . ':' . $contact);
             $receivedAt = $event['received_at'];
             $fromApp = $event['kind'] === 'echo';
-            DB::table('support_cases')->upsert([[
+            $vendorDir = app(\App\Services\SupportVendorDirectory::class);
+            $vendor = $vendorDir->findByPhone($contact);
+            $isOrderTemplate = $fromApp && \App\Services\SupportVendorDirectory::isPurchaseOrderMessage($text);
+            $isVendorChat = $vendor !== null || $isOrderTemplate;
+            $hasVendorCol = \App\Services\SupportVendorDirectory::hasVendorColumn();
+
+            $initialName = $name;
+            if ($vendor && trim((string) $vendor->nombre) !== '') {
+                $initialName = mb_substr(trim((string) $vendor->nombre), 0, 160);
+            } elseif ($isOrderTemplate && ($orderVendorName = \App\Services\SupportVendorDirectory::extractVendorNameFromOrderText($text))) {
+                $initialName = $orderVendorName;
+            }
+
+            $upsertRow = [
                 'whatsapp_thread_key' => $threadKey,
-                'customer_name' => $name,
+                'customer_name' => $initialName,
                 'source' => 'whatsapp',
-                'mode' => $botEnabled && !$fromApp ? 'bot' : 'manual',
+                'mode' => ($botEnabled && !$fromApp && !$isVendorChat) ? 'bot' : 'manual',
                 'created_at' => $receivedAt,
                 'updated_at' => $receivedAt,
-            ]], ['whatsapp_thread_key'], ['whatsapp_thread_key']);
+            ];
+            if ($hasVendorCol && $isVendorChat) {
+                $upsertRow['is_vendor'] = true;
+                $upsertRow['vendedor_id'] = $vendor?->id;
+            }
+            DB::table('support_cases')->upsert([$upsertRow], ['whatsapp_thread_key'], ['whatsapp_thread_key']);
 
             $case = SupportCase::where('whatsapp_thread_key', $threadKey)->lockForUpdate()->firstOrFail();
             $deliverToBot = false;
+
+            if ($isVendorChat || ($hasVendorCol && $case->is_vendor)) {
+                if ($hasVendorCol) {
+                    $case->is_vendor = true;
+                    if ($vendor) {
+                        $case->vendedor_id = $vendor->id;
+                    }
+                }
+                if ($vendor && trim((string) $vendor->nombre) !== '') {
+                    $case->customer_name = mb_substr(trim((string) $vendor->nombre), 0, 160);
+                } elseif ($isOrderTemplate && $case->customer_name === self::UNKNOWN_CONTACT && ($orderVendorName = \App\Services\SupportVendorDirectory::extractVendorNameFromOrderText($text))) {
+                    $case->customer_name = $orderVendorName;
+                } elseif (!$fromApp && $case->customer_name === self::UNKNOWN_CONTACT) {
+                    $case->customer_name = $name;
+                }
+
+                $case->agencia_id = null;
+                $case->mode = 'manual';
+                $case->whatsapp_bot_step = null;
+                $case->whatsapp_context = null;
+                $case->whatsapp_context_expires_at = null;
+                $case->whatsapp_indicator = 'human';
+                $case->whatsapp_handoff_reason = 'Conversación con vendedor / proveedor';
+
+                if (!$fromApp) {
+                    $sentAt = filter_var($timestamp, FILTER_VALIDATE_INT);
+                    $validTimestamp = preg_match('/\A[1-9][0-9]{5,14}\z/', $contact) && $sentAt > 0
+                        && $sentAt <= $receivedAt->getTimestamp() + 60;
+                    if ($validTimestamp && $sentAt > $case->whatsapp_last_inbound) {
+                        $case->whatsapp_recipient = $contact;
+                        $case->whatsapp_phone_id = $event['phone_number_id'];
+                        $case->whatsapp_last_inbound = min($sentAt, $receivedAt->getTimestamp());
+                    }
+                    if ($case->status === 'resolved') {
+                        $case->status = 'open';
+                    }
+                } else {
+                    if (!$case->whatsapp_recipient && preg_match('/\A[1-9][0-9]{5,14}\z/', $contact)) {
+                        $case->whatsapp_recipient = $contact;
+                        $case->whatsapp_phone_id = $event['phone_number_id'];
+                    }
+                    if (in_array($case->status, ['pending', 'resolved'], true)) {
+                        $case->status = 'open';
+                    }
+                }
+
+                $case->touch();
+                $attrs = ['author' => $fromApp ? 'whatsapp_app' : 'customer', 'text' => $text];
+                if ($mediaPayload !== null && SupportMessage::hasPayloadColumn()) {
+                    $attrs['payload'] = ['media' => $mediaPayload];
+                }
+                $message = $case->messages()->make($attrs);
+                $message->whatsapp_event_key = $event['event_key'];
+                $message->save();
+
+                return [$case, null, $message->id];
+            }
+
             if (!$fromApp) {
                 $sentAt = filter_var($timestamp, FILTER_VALIDATE_INT);
                 $validTimestamp = preg_match('/\A[1-9][0-9]{5,14}\z/', $contact) && $sentAt > 0

@@ -41,6 +41,13 @@ class WhatsAppOrderIntake
                     ->get();
                 foreach ($otherCases as $other) {
                     if ($other->whatsapp_thread_key === null) {
+                        if (SupportCase::hasCustomerTagsColumn()) {
+                            $mergedTags = array_values(array_intersect(
+                                SupportCase::CUSTOMER_TAGS,
+                                array_merge($case->normalizedTags(), $other->normalizedTags())
+                            ));
+                            $case->customer_tags = $mergedTags ?: null;
+                        }
                         $other->messages()->update(['support_case_id' => $case->id]);
                         $other->delete();
                     } else {

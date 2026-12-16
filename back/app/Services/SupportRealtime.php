@@ -50,7 +50,13 @@ class SupportRealtime
 
     private function publish(string $url, string $secret, array $changes): void
     {
-        $snapshots = SupportCase::with(['agencia:id,nombre,direccion', 'order:id,order_number,total', 'lastMessage'])
+        $relations = ['agencia:id,nombre,direccion', 'order:id,order_number,total', 'lastMessage'];
+        if (\Illuminate\Support\Facades\Schema::hasTable('vendedors')) {
+            $relations[] = \Illuminate\Support\Facades\Schema::hasTable('clients')
+                ? 'vendedor.client:id,nombreRazonSocial'
+                : 'vendedor:id,nombre,celular,client_id';
+        }
+        $snapshots = SupportCase::with($relations)
             ->whereKey(array_column($changes, 'id'))->get()->keyBy('id');
         $messageIds = array_merge(...array_map(fn ($change) => $change['message_ids'] ?? [], $changes));
         $messages = SupportMessage::with('operator:id,name')->whereKey($messageIds)->get()->groupBy('support_case_id');
@@ -88,13 +94,22 @@ class SupportRealtime
 
     public function summary(Builder $base): array
     {
+        if (SupportVendorDirectory::hasVendorColumn()) {
+            $base = (clone $base)->where('is_vendor', false);
+        }
+
+        $selectCols = ['id', 'customer_name', 'source', 'status', 'mode', 'updated_at'];
+        if (SupportCase::hasCustomerTagsColumn()) {
+            $selectCols[] = 'customer_tags';
+        }
+
         $newCases = (clone $base)
             ->where('status', 'pending')
             ->where('mode', 'manual')
             ->with('lastMessage')
             ->orderByDesc('updated_at')
             ->limit(25)
-            ->get(['id', 'customer_name', 'source', 'status', 'mode', 'updated_at']);
+            ->get($selectCols);
 
         $newCount = (clone $base)
             ->where('status', 'pending')
@@ -107,7 +122,7 @@ class SupportRealtime
             ->with('lastMessage')
             ->orderByDesc('updated_at')
             ->limit(50)
-            ->get(['id', 'customer_name', 'source', 'status', 'mode', 'updated_at']);
+            ->get($selectCols);
 
         $awaitingCases = $openManual
             ->filter(fn (SupportCase $c) => $c->lastMessage?->author === 'customer')

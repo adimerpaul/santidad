@@ -36,23 +36,65 @@ class SupportCaseController extends Controller
     {
         $data = $request->validate([
             'search' => 'nullable|string|max:160',
-            'status' => 'nullable|in:pending,open,resolved',
+            'status' => 'nullable|in:pending,open,resolved,vendors',
             'branch' => 'nullable|integer|min:0',
+            'tag' => ['nullable', 'string', Rule::in(SupportCase::CUSTOMER_TAGS)],
         ]);
 
+        $hasVendorCol = \App\Services\SupportVendorDirectory::hasVendorColumn();
+        $hasTagsCol = SupportCase::hasCustomerTagsColumn();
+        $hasVendedorsTable = \Illuminate\Support\Facades\Schema::hasTable('vendedors');
+        $hasClientsTable = \Illuminate\Support\Facades\Schema::hasTable('clients');
+
         $query = SupportCase::visibleTo($request->user())
-            ->with(['agencia:id,nombre,direccion', 'order:id,order_number,total', 'lastMessage']);
-        if (isset($data['branch']) && $this->isAdmin($request)) {
-            $query->where('agencia_id', $data['branch'] ?: null);
+            ->with($this->inboxRelations());
+
+        if (($data['status'] ?? null) === 'vendors') {
+            abort_unless($this->isAdmin($request), 403);
+            if ($hasVendorCol) {
+                $query->where('is_vendor', true);
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        } else {
+            if (isset($data['branch']) && $this->isAdmin($request)) {
+                $query->where('agencia_id', $data['branch'] ?: null);
+            }
+            if (isset($data['status'])) {
+                $query->where('status', $data['status']);
+                if ($hasVendorCol) {
+                    $query->where('is_vendor', false);
+                }
+            }
+            if (!empty($data['tag'])) {
+                if ($hasTagsCol) {
+                    if ($hasVendorCol) {
+                        $query->where('is_vendor', false);
+                    }
+                    $query->where('customer_tags', 'like', '%"' . $data['tag'] . '"%');
+                } else {
+                    $query->whereRaw('1 = 0');
+                }
+            }
         }
-        if (isset($data['status'])) {
-            $query->where('status', $data['status']);
-        }
+
         if (!empty($data['search'])) {
             $pattern = '%' . $data['search'] . '%';
-            $query->where(function ($query) use ($pattern) {
+            $asciiSearch = strtolower(strtr(trim($data['search']), ['á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'Á' => 'a', 'É' => 'e', 'Í' => 'i', 'Ó' => 'o', 'Ú' => 'u']));
+            $matchedTagSlug = match (true) {
+                str_contains('compro', $asciiSearch) && strlen($asciiSearch) >= 4 => 'compro',
+                str_contains('encomienda', $asciiSearch) && strlen($asciiSearch) >= 4 => 'encomienda',
+                default => null,
+            };
+            $query->where(function ($query) use ($pattern, $hasVendedorsTable, $hasClientsTable, $hasTagsCol, $matchedTagSlug) {
                 $query->where('customer_name', 'like', $pattern)
                     ->orWhereHas('order', fn ($order) => $order->where('order_number', 'like', $pattern));
+                if ($hasVendedorsTable && $hasClientsTable) {
+                    $query->orWhereHas('vendedor.client', fn ($client) => $client->where('nombreRazonSocial', 'like', $pattern));
+                }
+                if ($hasTagsCol && $matchedTagSlug !== null) {
+                    $query->orWhere('customer_tags', 'like', '%"' . $matchedTagSlug . '"%');
+                }
             });
         }
 
@@ -120,7 +162,7 @@ class SupportCaseController extends Controller
     {
         $data = $request->validate(['before' => 'nullable|integer|min:1']);
         $case = SupportCase::visibleTo($request->user())
-            ->with(['agencia:id,nombre,direccion', 'order.items', 'lastMessage'])->findOrFail($id);
+            ->with($this->inboxRelations(true))->findOrFail($id);
         $messages = $case->messages()->when(isset($data['before']), fn ($query) => $query->where('id', '<', $data['before']))
             ->orderByDesc('id')->limit(51)->get();
         $more = $messages->count() > 50;
@@ -322,6 +364,7 @@ class SupportCaseController extends Controller
             $case = $this->lockedCase($request, $id);
             $action = $data['action'];
             if ($action === 'bot') {
+                abort_if($case->is_vendor, 422, 'El bot está desactivado permanentemente para chats de vendedores.');
                 abort_if($case->source === 'messenger' && !$this->botEnabled($case), 422, 'Activa Messenger en Control de IA.');
                 abort_if((!$case->agencia_id && !$isAdmin) || $case->status === 'resolved', 422, 'Asigna una sucursal y abre el caso primero.');
             }
@@ -381,6 +424,7 @@ class SupportCaseController extends Controller
         ]);
         $change = DB::transaction(function () use ($request, $id, $data) {
             $case = $this->lockedCase($request, $id);
+            abort_if($case->is_vendor, 422, 'Los chats de vendedores son exclusivos de Administración.');
             if ((int) $case->agencia_id === (int) $data['agencia_id']) {
                 return;
             }
@@ -392,6 +436,36 @@ class SupportCaseController extends Controller
                 'text' => 'Sucursal de atención actualizada.',
             ]);
             return ['id' => $id, 'branch' => $case->agencia_id, 'previous_branch' => $previous, 'message_ids' => [$message->id]];
+        });
+
+        if ($change) {
+            $realtime->notify([$change]);
+        }
+
+        return $this->show($request, $id);
+    }
+
+    public function updateTags(Request $request, int $id, SupportRealtime $realtime)
+    {
+        abort_unless(SupportCase::hasCustomerTagsColumn(), 503, 'Falta aplicar la migración de etiquetas de clientes.');
+
+        $data = $request->validate([
+            'tags' => ['present', 'array', 'max:5'],
+            'tags.*' => ['string', Rule::in(SupportCase::CUSTOMER_TAGS)],
+        ]);
+        $nextTags = array_values(array_intersect(SupportCase::CUSTOMER_TAGS, $data['tags']));
+
+        $change = DB::transaction(function () use ($request, $id, $nextTags) {
+            $case = $this->lockedCase($request, $id);
+            abort_if($case->is_vendor, 422, 'Las etiquetas de compra aplican solo a clientes.');
+            if ($case->normalizedTags() === $nextTags) {
+                return null;
+            }
+            $case->timestamps = false;
+            $case->customer_tags = $nextTags ?: null;
+            $case->save();
+
+            return ['id' => $id, 'branch' => $case->agencia_id];
         });
 
         if ($change) {
@@ -428,6 +502,22 @@ class SupportCaseController extends Controller
     private function isAdmin(Request $request): bool
     {
         return (int) $request->user()->id === 1;
+    }
+
+    private function inboxRelations(bool $withOrderItems = false): array
+    {
+        $relations = [
+            'agencia:id,nombre,direccion',
+            $withOrderItems ? 'order.items' : 'order:id,order_number,total',
+            'lastMessage',
+        ];
+        if (\Illuminate\Support\Facades\Schema::hasTable('vendedors')) {
+            $relations[] = \Illuminate\Support\Facades\Schema::hasTable('clients')
+                ? 'vendedor.client:id,nombreRazonSocial'
+                : 'vendedor:id,nombre,celular,client_id';
+        }
+
+        return $relations;
     }
 
     public function streamMedia(Request $request, int $caseId, int $messageId, WhatsAppTestReplies $whatsapp)

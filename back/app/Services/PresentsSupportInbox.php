@@ -24,6 +24,9 @@ trait PresentsSupportInbox
             'source' => $case->source,
             'status' => $case->status,
             'mode' => $case->mode,
+            'is_vendor' => (bool) $case->is_vendor,
+            'vendor_company' => $this->vendorCompany($case),
+            'tags' => $case->normalizedTags(),
             'bot_enabled' => $this->botEnabled($case),
             'bot_indicator' => $case->whatsapp_indicator,
             'bot_handoff_reason' => $case->whatsapp_handoff_reason,
@@ -41,10 +44,33 @@ trait PresentsSupportInbox
 
     private function botEnabled(SupportCase $case): bool
     {
+        if ($case->is_vendor) {
+            return false;
+        }
         if ($case->source === 'messenger') {
             return app(AIIntentService::class)->settings()['messenger_enabled'] && filled(config('services.messenger_webhook.page_access_token'));
         }
         return $case->source === 'whatsapp' && app(\App\Services\WhatsAppSupportBot::class)->enabled();
+    }
+
+    private function vendorCompany(SupportCase $case): ?string
+    {
+        if (!$case->is_vendor) {
+            return null;
+        }
+        $vendedor = $case->relationLoaded('vendedor')
+            ? $case->vendedor
+            : ($case->vendedor_id && \Illuminate\Support\Facades\Schema::hasTable('vendedors') ? $case->vendedor()->first() : null);
+        if (!$vendedor) {
+            return null;
+        }
+        $client = $vendedor->relationLoaded('client')
+            ? $vendedor->client
+            : ($vendedor->client_id && \Illuminate\Support\Facades\Schema::hasTable('clients') ? $vendedor->client()->first() : null);
+
+        $name = trim((string) ($client?->nombreRazonSocial ?? ''));
+
+        return $name !== '' ? $name : null;
     }
 
     private function initials(string $name): string

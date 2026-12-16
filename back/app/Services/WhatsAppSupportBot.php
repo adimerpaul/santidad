@@ -244,6 +244,9 @@ class WhatsAppSupportBot
 
     public function canRespond(SupportCase $case): bool
     {
+        if ($case->is_vendor) {
+            return false;
+        }
         if ($case->source === 'messenger') {
             return $this->messenger->canAutomate($case);
         }

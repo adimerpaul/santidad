@@ -70,6 +70,8 @@ class SupportCaseTest extends TestCase
             '2026_11_30_000001_add_payload_to_support_messages.php',
             '2026_12_11_000001_add_messenger_to_support_inbox.php',
             '2026_12_14_000001_enable_messenger_ai_settings.php',
+            '2026_12_16_000001_add_vendor_fields_to_support_cases.php',
+            '2026_12_16_000002_add_customer_tags_to_support_cases.php',
         ] as $file) {
             (require database_path('migrations/' . $file))->up();
         }
@@ -3779,5 +3781,170 @@ class SupportCaseTest extends TestCase
         $this->travel(10)->seconds();
         $this->postWhatsAppText('wamid.vac.2', '¿Y cuál es su precio?', sender: $sender)->assertOk();
         $this->assertStringContainsString('Bs 3,50', $this->lastBotText());
+    }
+
+    public function test_vendor_chats_never_trigger_bot_appear_in_vendors_tab_and_stay_out_of_customer_queues(): void
+    {
+        $this->enableBot();
+
+        Schema::create('clients', function (Blueprint $table) {
+            $table->id();
+            $table->string('nombreRazonSocial');
+            $table->softDeletes();
+            $table->timestamps();
+        });
+        Schema::create('vendedors', function (Blueprint $table) {
+            $table->id();
+            $table->string('nombre');
+            $table->string('celular');
+            $table->unsignedBigInteger('client_id');
+            $table->boolean('activo')->default(true);
+            $table->timestamps();
+        });
+
+        $providerId = DB::table('clients')->insertGetId([
+            'nombreRazonSocial' => 'LABORATORIOS BAGÓ',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $vendorId = DB::table('vendedors')->insertGetId([
+            'nombre' => 'CARLOS MAMANI',
+            'celular' => '75544332',
+            'client_id' => $providerId,
+            'activo' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        // 1) Vendedor registrado escribe PRIMERO ("Hola"): el bot/IA NUNCA le responde y se identifica como vendedor
+        $this->postWhatsAppText('wamid.vend.1', 'Hola doctor, hoy paso a tomar pedido de Bagó', sender: '59175544332')->assertOk();
+        Http::assertNothingSent();
+
+        $vendorCase = SupportCase::latest('id')->firstOrFail();
+        $this->assertTrue((bool) $vendorCase->is_vendor);
+        $this->assertSame($vendorId, (int) $vendorCase->vendedor_id);
+        $this->assertSame('CARLOS MAMANI', $vendorCase->customer_name);
+        $this->assertSame('manual', $vendorCase->mode);
+        $this->assertNull($vendorCase->agencia_id);
+        $this->assertSame(0, $vendorCase->messages()->where('author', 'bot')->count());
+
+        // 2) Orden de compra enviada desde WhatsApp Business (HistorialPedidos) a otro proveedor
+        $orderEcho = "👋 *HOLA ANA LOPEZ*\nLe envío una nueva orden de compra aprobada. 📝\n\n📦 *LISTA DE PRODUCTOS:*\n🔹 *12 u.* — PARACETAMOL 500 MG";
+        $this->postWhatsAppText('wamid.vend.echo.1', $orderEcho, fromApp: true, sender: '59176611223')->assertOk();
+        Http::assertNothingSent();
+
+        $echoCase = SupportCase::where('id', '!=', $vendorCase->id)->latest('id')->firstOrFail();
+        $this->assertTrue((bool) $echoCase->is_vendor);
+        $this->assertSame('ANA LOPEZ', $echoCase->customer_name);
+        $this->assertSame('manual', $echoCase->mode);
+        $this->assertSame('open', $echoCase->status);
+
+        // 3) Un cliente normal también escribe para comprobar separación de pestañas
+        Http::fake(['https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.cust.out']]], 200)]);
+        $this->postWhatsAppText('wamid.cust.1', 'Quiero hablar con una persona por favor', sender: '59179900111')->assertOk();
+
+        // Admin: ?status=vendors devuelve SOLO los 2 chats de vendedores; Nuevos/Pendientes/Atendidos NO mezclan vendedores
+        $this->authenticate(1);
+        $vendorsList = $this->getJson('/api/support/cases?status=vendors')->assertOk()->json('data');
+        $this->assertCount(2, $vendorsList);
+        $bagoRow = collect($vendorsList)->firstWhere('id', $vendorCase->id);
+        $this->assertTrue($bagoRow['is_vendor']);
+        $this->assertSame('LABORATORIOS BAGÓ', $bagoRow['vendor_company']);
+        $this->assertFalse($bagoRow['bot_enabled']);
+
+        // Búsqueda por nombre de proveedor/laboratorio también lo encuentra
+        $byLab = $this->getJson('/api/support/cases?status=vendors&search=BAGÓ')->assertOk()->json('data');
+        $this->assertCount(1, $byLab);
+        $this->assertSame($vendorCase->id, $byLab[0]['id']);
+
+        $pendingCustomers = $this->getJson('/api/support/cases?status=pending')->assertOk()->json('data');
+        $this->assertCount(1, $pendingCustomers);
+        $this->assertFalse($pendingCustomers[0]['is_vendor']);
+
+        $openCustomers = $this->getJson('/api/support/cases?status=open')->assertOk()->json('data');
+        $this->assertCount(0, $openCustomers);
+
+        // Todos incluye clientes y vendedores
+        $allCases = $this->getJson('/api/support/cases')->assertOk()->json('data');
+        $this->assertCount(3, $allCases);
+
+        // El resumen de alertas de atención al cliente solo cuenta al cliente real (1), nunca a los vendedores
+        $summary = $this->getJson('/api/support/summary')->assertOk()->json();
+        $this->assertSame(1, $summary['attention_count']);
+
+        // Operador de sucursal NO puede consultar la pestaña de vendedores (403)
+        $this->authenticate(2);
+        $this->getJson('/api/support/cases?status=vendors')->assertForbidden();
+
+        // 4) Bloqueo permanente de bot y de asignación a sucursal para vendedores, incluso tras resolver y pasar >12h
+        $this->authenticate(1);
+        $this->patchJson("/api/support/cases/{$vendorCase->id}", ['action' => 'bot'])->assertStatus(422);
+        $this->patchJson("/api/support/cases/{$vendorCase->id}/branch", ['agencia_id' => 1])->assertStatus(422);
+
+        $this->patchJson("/api/support/cases/{$vendorCase->id}", ['action' => 'resolve'])->assertOk();
+        $this->travel(24)->hours();
+        $botCountBefore = DB::table('support_messages')->where('author', 'bot')->count();
+        $this->postWhatsAppText('wamid.vend.2', 'Hola, ya salió su pedido', sender: '59175544332')->assertOk();
+
+        $vendorCase->refresh();
+        $this->assertSame('manual', $vendorCase->mode);
+        $this->assertSame('open', $vendorCase->status);
+        $this->assertSame($botCountBefore, DB::table('support_messages')->where('author', 'bot')->count());
+    }
+
+    public function test_manual_customer_tags_compro_and_encomienda_filter_respect_branch_permissions_and_persist_on_reopen(): void
+    {
+        $this->enableBot();
+        Http::fake(['https://graph.facebook.com/*' => Http::response(['messages' => [['id' => 'wamid.tag.out']]], 200)]);
+
+        $this->postWhatsAppText('wamid.buyer.1', 'Hola, quiero hablar con una persona de Central', sender: '59171010101')->assertOk();
+        $buyerCase = SupportCase::latest('id')->firstOrFail();
+
+        $this->postWhatsAppText('wamid.other.1', 'Hola, quiero hablar con alguien', sender: '59172020202')->assertOk();
+        $otherCase = SupportCase::where('id', '!=', $buyerCase->id)->latest('id')->firstOrFail();
+
+        // Admin asigna buyerCase a Sucursal 1 (Central) y otherCase a Sucursal 2 (Norte)
+        $this->authenticate(1);
+        $this->patchJson("/api/support/cases/{$buyerCase->id}/branch", ['agencia_id' => 1])->assertOk();
+        $this->patchJson("/api/support/cases/{$otherCase->id}/branch", ['agencia_id' => 2])->assertOk();
+
+        // Operador de Sucursal 1 (user 2) puede marcar Compró en su propio chat, pero NO en el de Sucursal 2 (404)
+        $this->authenticate(2);
+        $this->patchJson("/api/support/cases/{$buyerCase->id}/tags", ['tags' => ['compro']])
+            ->assertOk()
+            ->assertJsonPath('tags', ['compro']);
+        $this->patchJson("/api/support/cases/{$otherCase->id}/tags", ['tags' => ['compro']])
+            ->assertNotFound();
+
+        // Admin también puede agregar Encomienda en el chat de Sucursal 2 (e incluso estando resuelto)
+        $this->authenticate(1);
+        $this->patchJson("/api/support/cases/{$otherCase->id}", ['action' => 'resolve'])->assertOk();
+        $this->patchJson("/api/support/cases/{$otherCase->id}/tags", ['tags' => ['encomienda', 'compro']])
+            ->assertOk()
+            ->assertJsonPath('tags', ['compro', 'encomienda']);
+
+        // Filtro rápido ?tag=compro y ?tag=encomienda
+        $this->assertCount(2, $this->getJson('/api/support/cases?tag=compro')->assertOk()->json('data'));
+        $encomiendas = $this->getJson('/api/support/cases?tag=encomienda')->assertOk()->json('data');
+        $this->assertCount(1, $encomiendas);
+        $this->assertSame($otherCase->id, $encomiendas[0]['id']);
+
+        // Búsqueda por texto "Compró" también los encuentra
+        $this->assertCount(2, $this->getJson('/api/support/cases?search=Compró')->assertOk()->json('data'));
+
+        // Operador de Sucursal 1 filtrando ?tag=compro solo ve el comprador de su sucursal
+        $this->authenticate(2);
+        $branchBuyers = $this->getJson('/api/support/cases?tag=compro')->assertOk()->json('data');
+        $this->assertCount(1, $branchBuyers);
+        $this->assertSame($buyerCase->id, $branchBuyers[0]['id']);
+
+        // Aunque pasen 60 días después de resuelto y el cliente vuelva a escribir (reabriendo el chat), sus etiquetas NUNCA se pierden
+        $this->travel(60)->days();
+        $this->postWhatsAppText('wamid.other.reopen', 'Buenas tardes, ¿tienen promociones?', sender: '59172020202')->assertOk();
+
+        $this->authenticate(1);
+        $this->getJson("/api/support/cases/{$otherCase->id}")
+            ->assertOk()
+            ->assertJsonPath('tags', ['compro', 'encomienda']);
     }
 }

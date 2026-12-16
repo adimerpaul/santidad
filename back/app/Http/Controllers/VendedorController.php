@@ -41,7 +41,10 @@ class VendedorController extends Controller
             }
         }
 
-        return Vendedor::create($request->all());
+        $vendedor = Vendedor::create($request->all());
+        app(\App\Services\SupportVendorDirectory::class)->syncVendorCases($vendedor);
+
+        return $vendedor;
     }
 
     public function update(Request $request, $id)
@@ -67,6 +70,8 @@ class VendedorController extends Controller
         }
 
         $vendedor->update($request->all());
+        app(\App\Services\SupportVendorDirectory::class)->syncVendorCases($vendedor);
+
         return $vendedor;
     }
 

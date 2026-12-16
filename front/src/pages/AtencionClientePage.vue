@@ -67,7 +67,7 @@
               dense
               clearable
               class="search-input"
-              placeholder="Buscar cliente o pedido…"
+              placeholder="Buscar cliente, vendedor o pedido…"
               aria-label="Buscar cliente o pedido"
             >
               <template #prepend><q-icon name="search" size="18px" /></template>
@@ -119,11 +119,26 @@
               class="status-filter-pill"
               :class="[`pill-${tab.value}`, { active: filter === tab.value }]"
               :aria-selected="filter === tab.value"
-              @click="filter = tab.value"
+              @click="selectStatusTab(tab.value)"
             >
               <span v-if="tab.dot" class="status-dot" :class="`dot-${tab.value}`" />
               <span>{{ tab.label }}</span>
               <span v-if="filter === tab.value && conversations.length" class="pill-count">{{ filtered.length }}</span>
+            </button>
+          </div>
+
+          <div v-if="filter !== 'vendors'" class="tag-filter-bar" role="group" aria-label="Filtrar por etiqueta de cliente">
+            <button
+              v-for="item in customerTagOptions"
+              :key="item.value"
+              type="button"
+              class="tag-filter-pill"
+              :class="[`tag-filter-${item.value}`, { active: tagFilter === item.value }]"
+              :aria-pressed="tagFilter === item.value"
+              @click="toggleTagFilter(item.value)"
+            >
+              <q-icon :name="item.icon" size="12px" class="tag-filter-icon" />
+              <span>{{ item.label }}</span>
             </button>
           </div>
         </div>
@@ -155,7 +170,17 @@
               <p class="chat-preview">{{ previewText(chat) }}</p>
               <div class="tag-row">
                 <span class="tag-chip" :class="`tag-tone-${chatTone(chat)}`">
-                  <span class="tag-dot" :class="{ 'pulse-dot': chatTone(chat) === 'new' }" />{{ chatToneLabel(chat) }}
+                  <span class="tag-dot" :class="{ 'pulse-dot': chatTone(chat) === 'new', 'pulse-dot-blue': chat.is_vendor && awaitingHumanReply(chat) }" />{{ chatToneLabel(chat) }}
+                </span>
+                <span v-if="hasCustomerTag(chat, 'compro')" class="tag-chip tag-customer-compro">
+                  <q-icon name="star" size="12px" class="compro-star" />Compró
+                </span>
+                <span v-if="hasCustomerTag(chat, 'encomienda')" class="tag-chip tag-customer-encomienda">
+                  <q-icon name="inventory_2" size="11px" />Encomienda
+                </span>
+                <span v-if="chat.is_vendor && chat.vendor_company" class="tag-chip tag-vendor-company">
+                  {{ shortBranch(chat.vendor_company) }}
+                  <q-tooltip>{{ chat.vendor_company }}</q-tooltip>
                 </span>
                 <span v-if="chat.order" class="tag-chip tag-order">
                   <q-icon name="receipt_long" size="12px" />{{ chat.order.number }}
@@ -163,14 +188,17 @@
                 <span v-else class="tag-chip" :class="`tag-source-${chat.source}`">
                   {{ sources[chat.source]?.short || sources[chat.source]?.label }}
                 </span>
-                <span v-if="isAdmin && !demo && !chat.branch_id && chat.status !== 'resolved'" class="tag-chip" :class="chat.status === 'open' && chat.mode === 'manual' ? 'tag-branch' : 'tag-unassigned'">
+                <span v-if="chat.is_vendor && chat.status === 'resolved'" class="tag-chip tag-tone-resolved">
+                  Atendido
+                </span>
+                <span v-else-if="isAdmin && !demo && !chat.is_vendor && !chat.branch_id && chat.status !== 'resolved'" class="tag-chip" :class="chat.status === 'open' && chat.mode === 'manual' ? 'tag-branch' : 'tag-unassigned'">
                   {{ chat.status === 'open' && chat.mode === 'manual' ? 'Admin' : 'Por designar' }}
                 </span>
-                <span v-else-if="isAdmin && chat.branch && chat.branch !== 'Sin asignar'" class="tag-chip tag-branch">
+                <span v-else-if="isAdmin && !chat.is_vendor && chat.branch && chat.branch !== 'Sin asignar'" class="tag-chip tag-branch">
                   {{ chat.branch_label || shortBranch(chat.branch) }}
                   <q-tooltip v-if="chat.branch_address">📍 {{ chat.branch_address }}</q-tooltip>
                 </span>
-                <span v-if="chat.mode === 'bot' && chat.status !== 'resolved'" class="tag-chip tag-bot">IA</span>
+                <span v-if="!chat.is_vendor && chat.mode === 'bot' && chat.status !== 'resolved'" class="tag-chip tag-bot">IA</span>
                 <q-badge v-if="chat.unread" rounded color="red-7" class="q-ml-auto">{{ chat.unread }}</q-badge>
               </div>
             </div>
@@ -178,8 +206,8 @@
 
           <div v-if="!filtered.length && !loading" class="inbox-empty">
             <q-icon name="mark_chat_read" size="32px" />
-            <strong>{{ search || filter !== 'all' || branchFilter !== null ? 'Sin coincidencias' : 'Todavía no hay casos' }}</strong>
-            <span>{{ search || filter !== 'all' || branchFilter !== null ? 'Prueba con otro filtro o término de búsqueda.' : 'Los pedidos enviados por WhatsApp y consultas asignadas aparecerán aquí.' }}</span>
+            <strong>{{ search || filter !== 'all' || tagFilter || branchFilter !== null ? 'Sin coincidencias' : 'Todavía no hay casos' }}</strong>
+            <span>{{ search || filter !== 'all' || tagFilter || branchFilter !== null ? 'Prueba con otro filtro o término de búsqueda.' : 'Los pedidos enviados por WhatsApp y consultas asignadas aparecerán aquí.' }}</span>
           </div>
         </div>
 
@@ -208,12 +236,24 @@
             <div class="person-top">
               <strong>{{ selected.name }}</strong>
               <span class="tag-chip" :class="`tag-tone-${chatTone(selected)}`">
-                <span class="tag-dot" :class="{ 'pulse-dot': chatTone(selected) === 'new' }" />{{ chatToneLabel(selected) }}
+                <span class="tag-dot" :class="{ 'pulse-dot': chatTone(selected) === 'new', 'pulse-dot-blue': selected.is_vendor && awaitingHumanReply(selected) }" />{{ chatToneLabel(selected) }}
+              </span>
+              <span v-if="hasCustomerTag(selected, 'compro')" class="tag-chip tag-customer-compro">
+                <q-icon name="star" size="12px" class="compro-star" />Compró
+              </span>
+              <span v-if="hasCustomerTag(selected, 'encomienda')" class="tag-chip tag-customer-encomienda">
+                <q-icon name="inventory_2" size="11px" />Encomienda
+              </span>
+              <span v-if="selected.is_vendor && selected.vendor_company" class="tag-chip tag-vendor-company">
+                <q-icon name="local_shipping" size="12px" />{{ selected.vendor_company }}
               </span>
               <span class="tag-chip" :class="`tag-source-${selected.source}`">
                 <q-icon :name="sources[selected.source].icon" size="12px" />{{ sources[selected.source].label }}
               </span>
-              <span v-if="demo || selected.branch_id || selected.status !== 'resolved'" class="tag-chip" :class="!demo && !selected.branch_id ? (selected.status === 'open' && selected.mode === 'manual' ? 'tag-branch' : 'tag-unassigned') : 'tag-branch'">
+              <span v-if="selected.is_vendor && selected.status === 'resolved'" class="tag-chip tag-tone-resolved">
+                Atendido
+              </span>
+              <span v-else-if="!selected.is_vendor && (demo || selected.branch_id || selected.status !== 'resolved')" class="tag-chip" :class="!demo && !selected.branch_id ? (selected.status === 'open' && selected.mode === 'manual' ? 'tag-branch' : 'tag-unassigned') : 'tag-branch'">
                 <q-icon :name="!demo && !selected.branch_id ? (selected.status === 'open' && selected.mode === 'manual' ? 'admin_panel_settings' : 'alt_route') : 'storefront'" size="12px" />
                 {{ !demo && !selected.branch_id ? (selected.status === 'open' && selected.mode === 'manual' ? 'Atención Admin' : 'Sin sucursal designada') : (selected.branch_label || selected.branch) }}
                 <q-tooltip v-if="selected.branch_address">📍 {{ selected.branch_address }}</q-tooltip>
@@ -227,6 +267,46 @@
           </div>
 
           <div class="chat-actions">
+            <q-btn-dropdown
+              v-if="canTagSelected"
+              split
+              unelevated
+              no-caps
+              dense
+              class="action-btn tag-split-btn"
+              :class="{ 'tag-split-btn--active': hasCustomerTag(selected, 'compro') }"
+              :color="hasCustomerTag(selected, 'compro') ? 'indigo-1' : 'grey-2'"
+              :text-color="hasCustomerTag(selected, 'compro') ? 'indigo-10' : 'blue-grey-8'"
+              :icon="hasCustomerTag(selected, 'compro') ? 'star' : 'star_outline'"
+              :label="hasCustomerTag(selected, 'compro') ? 'Compró' : 'Marcar Compró'"
+              :disable="busy || tagSaving"
+              aria-label="Marcar etiqueta Compró"
+              @click="toggleCustomerTag('compro')"
+            >
+              <q-list dense style="min-width: 230px;">
+                <q-item
+                  v-for="item in customerTagOptions"
+                  :key="item.value"
+                  clickable
+                  @click="toggleCustomerTag(item.value)"
+                >
+                  <q-item-section side>
+                    <q-icon
+                      :name="hasCustomerTag(selected, item.value) ? 'check_box' : 'check_box_outline_blank'"
+                      :color="hasCustomerTag(selected, item.value) ? 'indigo-8' : 'grey-6'"
+                      size="19px"
+                    />
+                  </q-item-section>
+                  <q-item-section>
+                    <q-item-label class="text-weight-bold row items-center q-gutter-x-xs">
+                      <q-icon :name="item.icon" size="14px" :color="item.value === 'compro' ? 'amber-8' : 'cyan-9'" />
+                      <span>{{ item.label }}</span>
+                    </q-item-label>
+                    <q-item-label caption>{{ item.hint }}</q-item-label>
+                  </q-item-section>
+                </q-item>
+              </q-list>
+            </q-btn-dropdown>
             <q-btn
               v-if="needsAdminClaim"
               unelevated
@@ -241,7 +321,7 @@
               @click="claimAsAdmin"
             />
             <q-btn
-              v-if="(!receivesMessenger || selected.bot_enabled || selected.mode === 'bot') && selected.status !== 'resolved' && (demo || isAdmin || selected.mode === 'bot' || selected.branch_id)"
+              v-if="!selected.is_vendor && (!receivesMessenger || selected.bot_enabled || selected.mode === 'bot') && selected.status !== 'resolved' && (demo || isAdmin || selected.mode === 'bot' || selected.branch_id)"
               unelevated
               no-caps
               dense
@@ -304,6 +384,10 @@
             <span class="mode-hint">{{ modeHint }}</span>
           </div>
 
+          <span v-if="hasCustomerTag(selected, 'compro') && selected.status !== 'resolved'" class="priority-buyer-pill">
+            <q-icon name="star" size="13px" class="compro-star" />Cliente comprador · Prioridad
+          </span>
+
           <q-badge
             v-if="assistantIndicator"
             outline
@@ -326,7 +410,7 @@
           />
 
           <form
-            v-if="!demo && isAdmin && !selected.branch_id && selected.status !== 'resolved' && branches.length"
+            v-if="!demo && isAdmin && !selected.is_vendor && !selected.branch_id && selected.status !== 'resolved' && branches.length"
             class="quick-assign"
             @submit.prevent="assignBranch"
           >
@@ -640,6 +724,7 @@
           <span class="tag-chip tag-tone-new"><span class="tag-dot pulse-dot" />Nuevo · Sin atender</span>
           <span class="tag-chip tag-tone-pending"><span class="tag-dot" />En atención · Por resolver</span>
           <span class="tag-chip tag-tone-resolved"><span class="tag-dot" />Atendido · Resuelto</span>
+          <span v-if="isAdmin" class="tag-chip tag-tone-vendor"><span class="tag-dot" />Vendedor · Proveedor</span>
           <span v-if="isAdmin" class="tag-chip tag-unassigned">Por designar</span>
         </div>
       </section>
@@ -658,18 +743,41 @@
         <q-card-section>
           <q-badge v-if="demo" color="amber-2" text-color="brown-9" class="q-mb-sm">Ejemplo · no es un pedido real</q-badge>
           <dl>
-            <dt>Cliente</dt><dd>{{ selected.name }}</dd>
+            <dt>{{ selected.is_vendor ? 'Vendedor' : 'Cliente' }}</dt><dd>{{ selected.name }}</dd>
+            <template v-if="selected.is_vendor && selected.vendor_company">
+              <dt>Proveedor</dt><dd>{{ selected.vendor_company }}</dd>
+            </template>
             <dt>Estado</dt>
             <dd><span class="tag-chip" :class="`tag-tone-${chatTone(selected)}`"><span class="tag-dot" />{{ chatToneLabel(selected) }}</span></dd>
-            <dt>Sucursal asignada</dt>
-            <dd>
-              <span class="tag-chip" :class="!demo && !selected.branch_id ? 'tag-unassigned' : 'tag-branch'">
-                {{ selected.branch }}
-              </span>
-            </dd>
+            <template v-if="!selected.is_vendor">
+              <dt>Sucursal asignada</dt>
+              <dd>
+                <span class="tag-chip" :class="!demo && !selected.branch_id ? 'tag-unassigned' : 'tag-branch'">
+                  {{ selected.branch }}
+                </span>
+              </dd>
+            </template>
             <dt>Origen</dt><dd>{{ sources[selected.source].label }}</dd>
             <dt>Modo</dt><dd>{{ modeTitle }}</dd>
           </dl>
+
+          <div v-if="canTagSelected" class="detail-tags q-mb-md">
+            <div class="detail-tags-title">Etiquetas del cliente</div>
+            <div class="row q-gutter-xs">
+              <button
+                v-for="item in customerTagOptions"
+                :key="item.value"
+                type="button"
+                class="tag-filter-pill"
+                :class="[`tag-filter-${item.value}`, { active: hasCustomerTag(selected, item.value) }]"
+                :disabled="busy || tagSaving"
+                @click="toggleCustomerTag(item.value)"
+              >
+                <q-icon :name="hasCustomerTag(selected, item.value) ? 'check' : item.icon" size="13px" />
+                <span>{{ item.label }}</span>
+              </button>
+            </div>
+          </div>
 
           <div v-if="selected.order" class="detail-order">
             <div class="row items-center justify-between no-wrap q-gutter-xs">
@@ -679,9 +787,11 @@
             <p v-for="(item, index) in selected.order.items" :key="item.id ?? index">{{ item.text ?? item }}</p>
             <strong>Total Bs {{ selected.order.total }}</strong>
           </div>
-          <p v-else class="text-caption text-blue-grey-6">Consulta sin pedido asociado.</p>
+          <p v-else class="text-caption text-blue-grey-6">
+            {{ selected.is_vendor ? 'Conversación con proveedor / vendedor (exclusiva de Administración, bot desactivado).' : 'Consulta sin pedido asociado.' }}
+          </p>
 
-          <form v-if="!demo && isAdmin" class="q-mt-md" @submit.prevent="assignBranch">
+          <form v-if="!demo && isAdmin && !selected.is_vendor" class="q-mt-md" @submit.prevent="assignBranch">
             <q-select
               v-model="assignedBranch"
               :options="branches"
@@ -814,6 +924,8 @@ const selectedId = ref(null)
 const detail = ref(null)
 const search = ref('')
 const filter = ref('all')
+const tagFilter = ref('')
+const tagSaving = ref(false)
 const branchFilter = ref(null)
 const branches = ref([])
 const assignedBranch = ref(null)
@@ -857,12 +969,31 @@ const branchFilters = computed(() => [
   ...branches.value.map(branch => ({ label: branch.etiqueta || branch.nombre, direccion: branch.direccion, value: branch.id }))
 ])
 
-const statusTabs = [
+const statusTabs = computed(() => [
   { value: 'all', label: 'Todos', dot: false },
   { value: 'pending', label: 'Nuevos', dot: true },
   { value: 'open', label: 'Pendientes', dot: true },
-  { value: 'resolved', label: 'Atendidos', dot: true }
+  { value: 'resolved', label: 'Atendidos', dot: true },
+  ...(isAdmin.value ? [{ value: 'vendors', label: 'Vendedores', dot: true }] : [])
+])
+
+const customerTagOptions = [
+  { value: 'compro', label: 'Compró', icon: 'star', hint: 'Ya realizó compra · Prioridad' },
+  { value: 'encomienda', label: 'Encomienda', icon: 'inventory_2', hint: 'Envío a otro departamento' }
 ]
+
+function hasCustomerTag (chat, slug) {
+  return Boolean(chat && !chat.is_vendor && Array.isArray(chat.tags) && chat.tags.includes(slug))
+}
+
+function selectStatusTab (nextTab) {
+  filter.value = nextTab
+  if (nextTab === 'vendors') tagFilter.value = ''
+}
+
+function toggleTagFilter (slug) {
+  tagFilter.value = tagFilter.value === slug ? '' : slug
+}
 
 const sources = {
   web: { label: 'Página web', short: 'Web', icon: 'language' },
@@ -874,6 +1005,7 @@ const sources = {
 
 function chatTone (chat) {
   if (!chat) return 'pending'
+  if (chat.is_vendor) return 'vendor'
   if (chat.status === 'resolved') return 'resolved'
   if ((chat.status === 'pending' && chat.mode === 'manual') || chat.unread > 0) return 'new'
   return 'pending'
@@ -887,6 +1019,7 @@ function awaitingHumanReply (chat) {
 
 function chatToneLabel (chat) {
   const tone = chatTone(chat)
+  if (tone === 'vendor') return 'Vendedor'
   if (tone === 'resolved') return 'Atendido'
   if (tone === 'new') return 'Nuevo'
   if (chat?.mode === 'bot') return 'En curso · IA'
@@ -990,6 +1123,7 @@ const composerHint = computed(() => {
   if (composeKind.value === 'note') return 'Privada para el equipo y Admin'
   if (demo.value) return 'Modo simulación'
   if (!externalReply.value) return 'Registro interno'
+  if (selected.value?.is_vendor) return 'Se enviará al WhatsApp del vendedor'
   return receivesMessenger.value ? 'Se enviará por Messenger' : 'Se enviará al WhatsApp del cliente'
 })
 const sendLabel = computed(() => {
@@ -999,13 +1133,16 @@ const sendLabel = computed(() => {
   if (photoOnly.value) return 'Enviar foto por Messenger'
   return receivesMessenger.value ? 'Enviar por Messenger' : 'Enviar por WhatsApp'
 })
-const needsAdminClaim = computed(() => !demo.value && isAdmin.value && !selected.value?.branch_id &&
+const needsAdminClaim = computed(() => !demo.value && isAdmin.value && !selected.value?.is_vendor && !selected.value?.branch_id &&
   selected.value?.status === 'pending' && selected.value?.mode === 'manual')
 const canCompose = computed(() => !busy.value && selected.value && selected.value.status !== 'resolved' &&
   (composeKind.value === 'note' || (selected.value.mode === 'manual' &&
     (demo.value || isAdmin.value || Boolean(selected.value.branch_id)))))
+const canTagSelected = computed(() => Boolean(selected.value) && !selected.value.is_vendor &&
+  (demo.value || isAdmin.value || Boolean(selected.value.branch_id)))
 
 const modeBarClass = computed(() => {
+  if (selected.value?.is_vendor) return 'mode-vendor'
   if (selected.value?.status === 'resolved') return 'mode-resolved'
   if (selected.value?.mode === 'bot') return 'mode-bot'
   if (!demo.value && !selected.value?.branch_id && selected.value?.status === 'pending') return 'mode-unassigned'
@@ -1013,6 +1150,7 @@ const modeBarClass = computed(() => {
 })
 
 const modeBarIcon = computed(() => {
+  if (selected.value?.is_vendor) return 'local_shipping'
   if (selected.value?.status === 'resolved') return 'task_alt'
   if (selected.value?.mode === 'bot') return 'smart_toy'
   if (!demo.value && !selected.value?.branch_id && selected.value?.status === 'pending') return 'alt_route'
@@ -1020,6 +1158,7 @@ const modeBarIcon = computed(() => {
 })
 
 const modeTitle = computed(() => {
+  if (selected.value?.is_vendor) return selected.value.status === 'resolved' ? 'Chat con Vendedor · Resuelto' : 'Chat con Vendedor · Bot desactivado'
   if (selected.value?.status === 'resolved') return 'Atención resuelta'
   if (selected.value?.mode === 'bot' && selected.value.bot_enabled) return 'Bot / IA activa'
   if (!demo.value && !selected.value?.branch_id && selected.value?.status === 'pending') return 'Pendiente de atención'
@@ -1029,7 +1168,7 @@ const modeTitle = computed(() => {
 })
 
 const assistantIndicator = computed(() => {
-  if (demo.value || selected.value?.status === 'resolved' || !['whatsapp', 'messenger'].includes(selected.value?.source)) return ''
+  if (demo.value || selected.value?.is_vendor || selected.value?.status === 'resolved' || !['whatsapp', 'messenger'].includes(selected.value?.source)) return ''
   const indicators = {
     automatic: 'Atención automática',
     ai: 'Asistencia con IA',
@@ -1041,6 +1180,12 @@ const assistantIndicator = computed(() => {
 })
 
 const modeHint = computed(() => {
+  if (selected.value?.is_vendor) {
+    if (selected.value.status === 'resolved') return 'Reabre la conversación si necesitas continuar con el proveedor.'
+    return selected.value.vendor_company
+      ? `Proveedor: ${selected.value.vendor_company} · La IA nunca responde en este chat.`
+      : 'Conversación con proveedor · La IA nunca responde en este chat.'
+  }
   if (selected.value?.status === 'resolved') return 'Reabre el caso si necesitas continuar.'
   if (selected.value?.bot_handoff_reason) return selected.value.bot_handoff_reason
   if (selected.value?.mode === 'bot' && selected.value.bot_enabled) return 'Responde automáticamente. Pulsa «Atender yo» para intervenir.'
@@ -1054,6 +1199,7 @@ const modeHint = computed(() => {
 const placeholder = computed(() => {
   if (selected.value?.status === 'resolved') return 'Reabre la atención para escribir…'
   if (composeKind.value === 'note') return 'Escribe una nota interna para el equipo… (Ctrl + Enter)'
+  if (selected.value?.is_vendor) return 'Escribe tu mensaje para el vendedor… (Ctrl + Enter para enviar)'
   if (receivesMessenger.value && selected.value.mode === 'manual') return 'Escribe o pega una foto con Ctrl + V…'
   if (!demo.value && !selected.value?.branch_id && !isAdmin.value) return 'Primero designa una sucursal arriba para habilitar la respuesta…'
   if (selected.value?.mode === 'bot') return 'Pulsa «Atender yo» arriba para escribir al cliente…'
@@ -1062,10 +1208,24 @@ const placeholder = computed(() => {
 })
 
 const normalize = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+function matchesFilterTab (chat, currentFilter) {
+  if (currentFilter === 'all') return true
+  if (currentFilter === 'vendors') return Boolean(chat.is_vendor)
+  return !chat.is_vendor && chat.status === currentFilter
+}
+function matchesTagFilter (chat, currentTag) {
+  if (!currentTag) return true
+  return hasCustomerTag(chat, currentTag)
+}
+function searchableChatText (chat) {
+  const tagWords = (Array.isArray(chat?.tags) ? chat.tags : []).map(t => t === 'compro' ? 'compro' : t).join(' ')
+  return `${chat.name} ${chat.vendor_company || ''} ${chat.order?.number || ''} ${tagWords}`
+}
 const filtered = computed(() => {
   if (!demo.value) return conversations.value
-  return conversations.value.filter(chat => (filter.value === 'all' || chat.status === filter.value) &&
-    normalize(`${chat.name} ${chat.order?.number || ''}`).includes(normalize(search.value)))
+  return conversations.value.filter(chat => matchesFilterTab(chat, filter.value) &&
+    matchesTagFilter(chat, tagFilter.value) &&
+    normalize(searchableChatText(chat)).includes(normalize(search.value)))
     .sort((a, b) => lastMessage(b).at - lastMessage(a).at)
 })
 const lastMessage = chat => chat.preview || chat.messages?.[chat.messages.length - 1]
@@ -1104,8 +1264,9 @@ async function loadCases () {
   try {
     const params = { page: page.value }
     if (filter.value !== 'all') params.status = filter.value
+    if (filter.value !== 'vendors' && tagFilter.value) params.tag = tagFilter.value
     if (search.value?.trim()) params.search = search.value.trim()
-    if (isAdmin.value && branchFilter.value !== null) params.branch = branchFilter.value
+    if (isAdmin.value && filter.value !== 'vendors' && branchFilter.value !== null) params.branch = branchFilter.value
     const { data } = await api.get('support/cases', { params })
     if (requestId !== listRequest || version !== scopeVersion) return
     conversations.value = data.data
@@ -1260,6 +1421,38 @@ function assignBranch () {
   })
 }
 
+async function toggleCustomerTag (slug) {
+  const chat = selected.value
+  if (!chat || !canTagSelected.value || tagSaving.value) return
+  const current = Array.isArray(chat.tags) ? [...chat.tags] : []
+  const nextTags = current.includes(slug)
+    ? current.filter(item => item !== slug)
+    : customerTagOptions.map(o => o.value).filter(v => v === slug || current.includes(v))
+
+  if (demo.value) {
+    chat.tags = nextTags
+    return
+  }
+
+  const id = chat.id
+  const version = scopeVersion
+  tagSaving.value = true
+  error.value = ''
+  try {
+    const { data } = await api.patch(`support/cases/${id}/tags`, { tags: nextTags })
+    if (version === scopeVersion) {
+      if (selectedId.value === id) setDetail(data)
+      if (tagFilter.value && !matchesTagFilter(data, tagFilter.value)) {
+        loadCases()
+      }
+    }
+  } catch (failure) {
+    if (version === scopeVersion) showError(failure)
+  } finally {
+    if (version === scopeVersion) tagSaving.value = false
+  }
+}
+
 function loadOlder () {
   const id = selectedId.value
   const before = detail.value?.before
@@ -1286,6 +1479,8 @@ function reset () {
   replyAttempts.clear()
   search.value = ''
   filter.value = 'all'
+  tagFilter.value = ''
+  tagSaving.value = false
   page.value = 1
   lastPage.value = 1
   branchFilter.value = null
@@ -1523,7 +1718,7 @@ watch(() => [store.user?.id, store.user?.agencia_id], () => {
   refresh()
 }, { immediate: true })
 
-watch([search, filter, branchFilter], () => {
+watch([search, filter, tagFilter, branchFilter], () => {
   if (page.value === 1) loadCases()
   else page.value = 1
 })
@@ -1548,9 +1743,10 @@ function applyLiveChange ({ id, case: chat, messages }) {
   }
 
   const existing = conversations.value.find(item => item.id === id)
-  const matching = chat && (filter.value === 'all' || chat.status === filter.value) &&
-    (!isAdmin.value || branchFilter.value === null || (Number(chat.branch_id) || 0) === Number(branchFilter.value)) &&
-    normalize(`${chat.name} ${chat.order?.number || ''}`).includes(normalize(search.value.trim()))
+  const matching = chat && matchesFilterTab(chat, filter.value) &&
+    matchesTagFilter(chat, tagFilter.value) &&
+    (!isAdmin.value || filter.value === 'vendors' || branchFilter.value === null || (Number(chat.branch_id) || 0) === Number(branchFilter.value)) &&
+    normalize(searchableChatText(chat)).includes(normalize(search.value.trim()))
   if (!existing && (!matching || page.value > 1)) return
   const rows = conversations.value.filter(item => item.id !== id)
   if (matching) rows.push(chat)
@@ -1790,11 +1986,9 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 /* Filtros de estado con color */
 .status-filter-bar {
   display: flex;
-  gap: 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex-wrap: wrap;
+  gap: 5px 4px;
 }
-.status-filter-bar::-webkit-scrollbar { display: none; }
 .status-filter-pill {
   display: inline-flex;
   align-items: center;
@@ -1815,11 +2009,50 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 .dot-pending { background: #ef4444; }
 .dot-open { background: #f59e0b; }
 .dot-resolved { background: #16a34a; }
+.dot-vendors { background: #2563eb; }
 
 .pill-all.active { background: #0f172a; color: #ffffff; border-color: #0f172a; }
 .pill-pending.active { background: #fee2e2; color: #991b1b; border-color: #ef4444; }
 .pill-open.active { background: #fef3c7; color: #92400e; border-color: #f59e0b; }
 .pill-resolved.active { background: #dcfce7; color: #166534; border-color: #16a34a; }
+.pill-vendors.active { background: #dbeafe; color: #1e40af; border-color: #3b82f6; }
+
+/* Filtro rápido por etiquetas de cliente (Compró / Encomienda) */
+.tag-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.tag-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px dashed #cbd5e1;
+  background: #ffffff;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all .14s ease;
+}
+.tag-filter-pill:hover { background: #f8fafc; border-style: solid; border-color: #94a3b8; }
+.tag-filter-compro .tag-filter-icon { color: #d97706; }
+.tag-filter-encomienda .tag-filter-icon { color: #0e7490; }
+.tag-filter-compro.active {
+  background: #e0e7ff;
+  color: #312e81;
+  border: 1px solid #6366f1;
+  font-weight: 700;
+}
+.tag-filter-encomienda.active {
+  background: #cffafe;
+  color: #155e75;
+  border: 1px solid #06b6d4;
+  font-weight: 700;
+}
 
 .pill-count {
   font-size: 10px;
@@ -1835,6 +2068,10 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 @keyframes sdNewPulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45); }
   50% { box-shadow: 0 0 0 4px rgba(239, 68, 68, 0); }
+}
+@keyframes sdVendorPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.45); }
+  50% { box-shadow: 0 0 0 4px rgba(37, 99, 235, 0); }
 }
 
 .conversation-item {
@@ -1874,6 +2111,12 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 }
 .conversation-item.tone-resolved:hover { background: #dcfce7; }
 
+.conversation-item.tone-vendor {
+  background: #eff6ff;
+  border-left-color: #2563eb;
+}
+.conversation-item.tone-vendor:hover { background: #dbeafe; }
+
 /* Chat seleccionado: conserva su color real del semáforo + marco nítido de selección */
 .conversation-item.active {
   box-shadow: inset 0 0 0 2px rgba(2, 132, 199, 0.55);
@@ -1882,12 +2125,14 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 .conversation-item.tone-new.active { background: #fee2e2; }
 .conversation-item.tone-pending.active { background: #fef3c7; }
 .conversation-item.tone-resolved.active { background: #dcfce7; }
+.conversation-item.tone-vendor.active { background: #dbeafe; }
 .active-chevron { color: #0284c7; }
 
 .chat-list-avatar { font-size: 12.5px; font-weight: 700; flex-shrink: 0; }
 .avatar-tone-new { background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; }
 .avatar-tone-pending { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
 .avatar-tone-resolved { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
+.avatar-tone-vendor { background: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd; }
 
 .conversation-copy { flex: 1; min-width: 0; }
 .chat-name { font-size: 13.5px; font-weight: 700; color: #0f172a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1909,10 +2154,45 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 }
 .tag-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .pulse-dot { animation: sdNewPulse 1.8s infinite; }
+.pulse-dot-blue { animation: sdVendorPulse 1.8s infinite; }
 
 .tag-tone-new { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; font-weight: 700; }
 .tag-tone-pending { background: #fef3c7; color: #b45309; border: 1px solid #fcd34d; }
 .tag-tone-resolved { background: #dcfce7; color: #15803d; border: 1px solid #86efac; }
+.tag-tone-vendor { background: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd; font-weight: 700; }
+.tag-vendor-company { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
+.tag-customer-compro {
+  background: #e0e7ff;
+  color: #312e81;
+  border: 1px solid #818cf8;
+  font-weight: 700;
+}
+.compro-star { color: #d97706; }
+.tag-customer-encomienda {
+  background: #cffafe;
+  color: #155e75;
+  border: 1px solid #67e8f9;
+  font-weight: 700;
+}
+.tag-split-btn--active :deep(.q-icon.on-left) { color: #d97706 !important; }
+.priority-buyer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e0e7ff;
+  color: #312e81;
+  border: 1px solid #818cf8;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.detail-tags-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+  margin-bottom: 6px;
+}
 
 .tag-order { background: #ccfbf1; color: #0f766e; border: 1px solid #99f6e4; }
 .tag-source-whatsapp { background: #ecfdf5; color: #15803d; }
@@ -2007,6 +2287,7 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 .mode-manual { background: #f0f9ff; color: #0369a1; border-bottom-color: #bae6fd; }
 .mode-unassigned { background: #fff7ed; color: #c2410c; border-bottom-color: #fed7aa; }
 .mode-resolved { background: #f0fdf4; color: #15803d; border-bottom-color: #bbf7d0; }
+.mode-vendor { background: #eff6ff; color: #1e40af; border-bottom-color: #bfdbfe; }
 
 .mode-copy {
   display: flex;
