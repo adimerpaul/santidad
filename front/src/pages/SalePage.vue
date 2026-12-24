@@ -834,7 +834,6 @@ export default {
       qrRevision: false,
       qrAviso: '',
       qrVentaId: null,
-      qrComprobante: null,
       qrImage: null,
       qrGenerando: false,
       qrCancelando: false,
@@ -1376,9 +1375,9 @@ export default {
       this.productsGet()
     },
 
-    async saleInsert () {
+    async saleInsert (qrIdConfirmado) {
       if (this.ventaEnviando || this.ventaDesmontada || this.saleCompleted) return
-      if (this.qrGenerando || (!this.pendingSale && this.qrId && !this.qrComprobante)) return
+      if (this.qrGenerando || (!this.pendingSale && this.qrId && this.qrId !== qrIdConfirmado)) return
       if (!this.pendingSale && (!this.saleDialog || !this.$store.productosVenta.length)) return
       this.ventaEnviando = true
       this.loading = true
@@ -1420,8 +1419,7 @@ export default {
         p.subTotal = redondearMoneda(p.cantidadPedida * p.precioVenta)
       })
       const data = {
-        request_id: this.qrComprobante?.request_id || createComboGroup(),
-        ...(this.qrComprobante && { qrConfirmation: this.qrComprobante.confirmation }),
+        request_id: createComboGroup(),
         montoTotal: this.totalFinal,
         client: this.client,
         aporte: redondearMoneda(this.aporte),
@@ -1712,7 +1710,7 @@ export default {
       if (this.qrConsultando) return
       this.qrConsultando = true
       try {
-        const { data } = await this.$axios.get(`qr/estado/${encodeURIComponent(id)}`, { params: { amount: this.qrMonto }, timeout: 15000 })
+        const { data } = await this.$axios.get(`qr/estado/${encodeURIComponent(id)}`, { timeout: 15000 })
         if (id !== this.qrId || this.ventaDesmontada || !this.saleDialog || this.qrCancelando) return
         if (data.statusQrCode === 0 && !this.qrConfirmado && !this.qrRevision) {
           this.qrAviso = ''
@@ -1731,7 +1729,7 @@ export default {
           this.qrAviso = 'Este QR ya está vinculado a la venta #' + data.sale_id + '. No vuelva a cobrar.'
           return
         }
-        if (data.statusQrCode !== 1 || !data.confirmation || !data.request_id ||
+        if (data.statusQrCode !== 1 ||
             Math.round(this.montoParaQr * 100) !== Math.round(this.qrMonto * 100) ||
             !['Qr', 'Personalizado'].includes(this.metodoPago)) {
           this.qrAviso = 'Revise el importe y el estado en Pagos QR. No vuelva a cobrar.'
@@ -1739,8 +1737,7 @@ export default {
         }
         this.qrConfirmado = true
         this.qrAviso = ''
-        this.qrComprobante = data
-        await this.saleInsert()
+        await this.saleInsert(id)
         if (this.qrId === id && !this.saleCompleted) {
           this.qrAviso = 'Venta pendiente de registro. No vuelva a cobrar. ' +
             (this.pendingSale ? 'Compruebe la venta.' : 'Corrija el error y pulse Verificar pago.')
@@ -1756,7 +1753,6 @@ export default {
         }
       } finally {
         if (id === this.qrId) {
-          this.qrComprobante = null
           this.qrConsultando = false
           this.qrVerificando = false
         }
@@ -1790,7 +1786,6 @@ export default {
       this.qrRevision = false
       this.qrAviso = ''
       this.qrVentaId = null
-      this.qrComprobante = null
       this.qrImage = null
       this.qrGenerando = false
       this.qrCancelando = false

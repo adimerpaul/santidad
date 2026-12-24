@@ -74,21 +74,21 @@ function qrBilling () {
   return state
 }
 
-const paid = { data: { statusQrCode: 1, request_id: '12345678-1234-5678-9234-123456789000', confirmation: 'proof' } }
+const paid = { data: { statusQrCode: 1, payment: null } }
 
 test('QR manual and automatic verification share one lookup and submit only once', async () => {
   const state = qrBilling()
   let resolve, checks = 0, saves = 0
   state.$axios.get = (url, options) => {
     assert.equal(url, 'qr/estado/26120401016635119947')
-    assert.equal(options.params.amount, 184)
+    assert.equal(options.timeout, 15000)
     checks++
     return new Promise(done => { resolve = done })
   }
   state.$axios.post = async (url, data) => {
     assert.equal(url, 'sales')
-    assert.equal(data.qrConfirmation, 'proof')
-    assert.equal(data.request_id, paid.data.request_id)
+    assert.equal(data.qrId, state.qrId)
+    assert.match(data.request_id, /^[a-f0-9-]{36}$/)
     saves++
     return { data: registered }
   }
@@ -99,6 +99,39 @@ test('QR manual and automatic verification share one lookup and submit only once
   resolve(paid)
   await check
   assert.equal(checks, 1)
+  assert.equal(saves, 1)
+  assert.equal(state.saleCompleted, true)
+})
+
+test('QR confirmation from automatic polling records the sale without a manual check', async () => {
+  const state = qrBilling()
+  let saves = 0
+  state.$axios.get = async () => paid
+  state.$axios.post = async () => { saves++; return { data: registered } }
+  await state.consultarEstadoQr()
+  assert.equal(saves, 1)
+  assert.equal(state.saleCompleted, true)
+  assert.equal(state.qrAviso, '')
+})
+
+test('manual verification recovers a mixed QR sale after an automatic lookup fails', async () => {
+  const state = qrBilling()
+  Object.assign(state, { metodoPago: 'Personalizado', qrMonto: 60, montoParaQr: 60, montoQrPersonalizado: 60, montoEfectivoPersonalizado: 124 })
+  let saves = 0
+  state.$axios.get = async () => { throw new Error('timeout') }
+  state.$axios.post = async (url, data) => {
+    assert.equal(url, 'sales')
+    assert.equal(data.qrId, state.qrId)
+    assert.equal(data.montoQr, 60)
+    assert.equal(data.montoEfectivo, 124)
+    saves++
+    return { data: registered }
+  }
+  await state.consultarEstadoQr()
+  assert.equal(saves, 0)
+  assert.equal(state.qrVerificando, false)
+  state.$axios.get = async () => paid
+  await state.consultarEstadoQr(true)
   assert.equal(saves, 1)
   assert.equal(state.saleCompleted, true)
 })
