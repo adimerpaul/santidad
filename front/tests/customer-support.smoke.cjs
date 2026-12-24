@@ -197,7 +197,14 @@ async function main () {
     if (process.env.SUPPORT_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SUPPORT_SCREENSHOT_DIR, 'atencion-desktop.png'), fullPage: true })
     await page.setViewportSize({ width: 390, height: 844 })
     await page.getByRole('button', { name: 'Volver a conversaciones', exact: true }).click()
-    await page.getByRole('textbox', { name: 'Buscar cliente o pedido', exact: true }).fill('EJEMPLO-APP-02')
+    if (process.env.SUPPORT_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SUPPORT_SCREENSHOT_DIR, 'bandeja.png') })
+    const searchBox = page.getByRole('textbox', { name: 'Buscar cliente, vendedor, teléfono o pedido', exact: true })
+    await searchBox.fill('\u202A+591\u00A07000-1234\u202C')
+    await page.waitForFunction(() => document.querySelectorAll('.conversation-item').length === 1)
+    await page.locator('.conversation-item').filter({ hasText: 'EJEMPLO-APP-02' }).waitFor()
+    await searchBox.fill('+591 7000')
+    await page.waitForFunction(() => document.querySelectorAll('.conversation-item').length === 1)
+    await searchBox.fill('EJEMPLO-APP-02')
     await page.waitForFunction(() => document.querySelectorAll('.conversation-item').length === 1)
     await page.locator('.conversation-item').click()
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
@@ -364,6 +371,16 @@ async function main () {
     }
     await page.setViewportSize({ width: 390, height: 844 })
     await page.locator('.messenger-carousel').waitFor()
+    await page.getByPlaceholder('Escribe un mensaje…').waitFor()
+    for (const [width, height] of [[320, 568], [390, 440], [390, 844]]) {
+      await page.setViewportSize({ width, height })
+      await page.waitForFunction(() => {
+        const send = document.querySelector('.send-btn').getBoundingClientRect()
+        return send.right <= innerWidth && send.bottom <= innerHeight + 1 &&
+          document.querySelector('.message-list').clientHeight > 100
+      })
+      assert.equal(await page.locator('.send-btn').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
+    }
     assert.equal(await page.locator('.messenger-carousel').evaluate(el => el.scrollWidth > el.clientWidth && el.clientWidth <= 390), true)
     await page.setViewportSize({ width: 1440, height: 1000 })
     await page.locator('.conversation-item').getByText('Messenger', { exact: true }).waitFor()
@@ -401,6 +418,9 @@ async function main () {
     await deleteDialog.waitFor({ state: 'hidden' })
     await page.setViewportSize({ width: 390, height: 844 })
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+    if (process.env.SUPPORT_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SUPPORT_SCREENSHOT_DIR, 'chat.png') })
+    await page.getByRole('button', { name: 'Acciones del chat' }).click()
+    await page.getByRole('button', { name: 'Resolver', exact: true }).waitFor()
     await deleteButton.click()
     await deleteDialog.getByRole('button', { name: 'Eliminar chat', exact: true }).click()
     await page.getByText('Todavía no hay casos', { exact: true }).waitFor()

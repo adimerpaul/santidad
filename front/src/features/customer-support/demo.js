@@ -28,6 +28,7 @@ export function createDemoConversations (branch) {
       status: 'open',
       mode: 'manual',
       unread: 0,
+      customer_phone: '+59170001234',
       order: { number: 'EJEMPLO-APP-02', total: '18.00', items: ['2 × Producto de ejemplo · Bs 9.00'] },
       messages: [
         message('a1', 'customer', 'Les escribo por mi pedido de la aplicación.', 20),

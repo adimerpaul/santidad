@@ -399,7 +399,7 @@
                 : 'Mostrar la información en la pantalla del cliente.' }}
             </q-tooltip>
           </q-btn>
-          <q-btn flat round dense icon="close" :disable="ventaEnviando || !!pendingSale" v-close-popup />
+          <q-btn flat round dense icon="close" :disable="ventaEnviando || !!pendingSale || qrGenerando || qrVerificando || qrCancelando" v-close-popup />
         </q-card-section>
         <q-form @submit.prevent="saleInsert">
           <q-banner v-if="pendingSale" class="bg-blue-1 text-indigo q-ma-md"><q-spinner v-if="ventaEnviando" class="q-mr-sm" />{{ saleSubmissionMessage }}<q-btn v-if="!ventaEnviando" flat no-caps label="Comprobar venta" @click="checkPendingSale" /></q-banner>
@@ -434,7 +434,7 @@
               </div>
               <div class="col-6 col-md-2">
                 <q-input outlined dense label="Aporte" v-model="aporte" type="number" step="0.01" :rules="ruleNumber"
-                          :disable="canalVenta === 'trae'"
+                          :disable="canalVenta === 'trae' || !!qrId || qrGenerando"
                           @update:model-value="onAporteChange"/>
               </div>
 
@@ -445,7 +445,7 @@
                   dense
                   label="Descuento (Bs.)"
                   v-model="descuento"
-                  :disable="canalVenta === 'trae'"
+                  :disable="canalVenta === 'trae' || !!qrId || qrGenerando"
                   type="number"
                   step="0.01"
                   :rules="ruleNumber"
@@ -466,7 +466,7 @@
                   dense
                   label="Descuento (%)"
                   v-model="descuentoPorcentaje"
-                  :disable="canalVenta === 'trae'"
+                  :disable="canalVenta === 'trae' || !!qrId || qrGenerando"
                   type="number"
                   step="0.01"
                   min="0"
@@ -494,7 +494,7 @@
                          label-color="white"/>
               </div>
               <div class="col-6 col-md-2">
-                <q-select dense outlined v-model="metodoPago" label="Metodo de pago"
+                <q-select dense outlined v-model="metodoPago" label="Metodo de pago" :disable="!!qrId || qrGenerando"
                           :options="$metodoPago" hint="Metodo de pago del gasto" />
               </div>
             </div>
@@ -503,7 +503,7 @@
             <div v-if="metodoPago === 'Personalizado'" class="row q-col-gutter-sm q-mt-sm q-pa-sm bg-purple-1 rounded-borders items-center">
               <div class="col-6 col-md-3">
                 <q-input outlined dense label="Monto en Efectivo" v-model.number="montoEfectivoPersonalizado" type="number" step="0.1"
-                         @update:model-value="onMontoEfectivoChange">
+                         :disable="!!qrId || qrGenerando" @update:model-value="onMontoEfectivoChange">
                   <template v-slot:prepend>
                     <q-icon name="payments" color="green" />
                   </template>
@@ -511,7 +511,7 @@
               </div>
               <div class="col-6 col-md-3">
                 <q-input outlined dense label="Monto en QR" v-model.number="montoQrPersonalizado" type="number" step="0.1"
-                         @update:model-value="onMontoQrChange">
+                         :disable="!!qrId || qrGenerando" @update:model-value="onMontoQrChange">
                   <template v-slot:prepend>
                     <q-icon name="qr_code" color="blue" />
                   </template>
@@ -540,39 +540,48 @@
               </div>
               <template v-else>
                 <div class="col-12 col-md-4 text-center">
-                  <img :src="qrImage" alt="QR de pago" style="max-width: 180px; width: 100%;" />
+                  <q-icon v-if="qrRevision" :name="qrConfirmado ? 'verified' : 'info'" :color="qrConfirmado ? 'teal-8' : 'orange-9'" size="56px" />
+                  <img v-else :src="qrImage" alt="QR de pago" style="max-width: 180px; width: 100%;" />
                 </div>
                 <div class="col-12 col-md-8">
-                  <div class="text-blue-9 text-bold q-mb-xs flex items-center">
-                    <q-spinner-dots color="primary" size="20px" class="q-mr-xs" />
-                    Esperando confirmación de pago...
+                  <div role="status" aria-live="polite" class="qr-status">
+                    <div class="row items-center text-weight-bold" :class="qrAviso ? 'text-brown-9' : qrConfirmado ? 'text-teal-9' : 'text-blue-9'">
+                      <q-icon :name="qrAviso ? 'info' : qrConfirmado ? 'check_circle' : 'schedule'" size="19px" class="q-mr-xs" />
+                      {{ qrConfirmado ? 'Pago confirmado' : qrAviso ? 'Revisar pago' : 'Esperando confirmación de pago' }}
+                    </div>
+                    <div class="text-caption text-blue-grey-9 q-my-xs">
+                      Banco Económico · <b>Bs {{ Number(qrMonto).toFixed(2) }}</b> · Ref. …{{ String(qrId).slice(-6) }}
+                    </div>
+                    <div class="text-caption q-mb-sm">{{ qrAviso || (qrConfirmado ? 'Registrando la venta…' : 'Si el cliente ya pagó, verifica el pago con el banco.') }}</div>
                   </div>
-                  <div class="text-caption text-grey-8 q-mb-sm">
-                    El cliente debe escanear el código QR con su app bancaria para pagar {{ montoParaQr }} Bs.
+                  <div class="qr-actions">
+                    <q-btn unelevated no-caps color="teal-8" icon="fact_check" label="Verificar pago"
+                           :loading="qrVerificando" :disable="qrCancelando || ventaEnviando || !!pendingSale || !!qrVentaId"
+                           @click="consultarEstadoQr(true)" />
+                    <q-btn
+                      v-if="qrImage && !qrConfirmado && !qrRevision"
+                      :outline="!qrCopiado"
+                      :unelevated="qrCopiado"
+                      :color="qrCopiado ? 'positive' : 'primary'"
+                      :icon="qrCopiado ? 'check_circle' : 'content_copy'"
+                      no-caps
+                      :label="qrCopiado ? '¡QR copiado!' : 'Copiar QR'"
+                      :loading="qrCopiando"
+                      :disable="qrCancelando"
+                      @click="copiarQrImagen"
+                    >
+                      <q-tooltip>Copia la tarjeta QR con monto y referencia para pegarla con Ctrl + V en WhatsApp</q-tooltip>
+                    </q-btn>
+                    <q-btn
+                      v-if="!qrConfirmado && !qrRevision"
+                      flat color="negative" :disable="qrVerificando || ventaEnviando || qrConsultando"
+                      icon="cancel"
+                      no-caps
+                      label="Cancelar QR"
+                      :loading="qrCancelando"
+                      @click="cancelarQr()"
+                    />
                   </div>
-                  <q-btn
-                    v-if="qrImage"
-                    class="q-mr-sm q-mb-xs"
-                    :outline="!qrCopiado"
-                    :unelevated="qrCopiado"
-                    :color="qrCopiado ? 'positive' : 'primary'"
-                    :icon="qrCopiado ? 'check_circle' : 'content_copy'"
-                    no-caps
-                    :label="qrCopiado ? '¡QR copiado!' : 'Copiar QR'"
-                    :loading="qrCopiando"
-                    :disable="qrCancelando"
-                    @click="copiarQrImagen"
-                  >
-                    <q-tooltip>Copia la tarjeta QR con monto y referencia para pegarla con Ctrl + V en WhatsApp</q-tooltip>
-                  </q-btn>
-                  <q-btn
-                    color="negative"
-                    icon="cancel"
-                    no-caps
-                    label="Cancelar QR"
-                    :loading="qrCancelando"
-                    @click="cancelarQr"
-                  />
                 </div>
               </template>
             </div>
@@ -612,10 +621,10 @@
             <div class="row">
               <div class="col-6">
                 <q-btn :type="pendingSale ? 'button' : 'submit'" class="full-width" icon="o_add_circle" :label="pendingSale ? 'Reintentar misma venta' : 'Realizar venta'" :loading="ventaEnviando || loading" @click="pendingSale && saleInsert()"
-                       :disable="ventaEnviando || loading || (!!qrId && !pendingSale)" no-caps color="green"  />
+                       :disable="ventaEnviando || loading || qrGenerando || (!!qrId && !pendingSale)" no-caps color="green"  />
               </div>
               <div class="col-6">
-                <q-btn class="full-width" icon="undo" v-close-popup label="Atras" no-caps color="red" :disable="loading || ventaEnviando || !!pendingSale" />
+                <q-btn class="full-width" icon="undo" v-close-popup label="Atras" no-caps color="red" :disable="loading || ventaEnviando || !!pendingSale || qrGenerando || qrVerificando || qrCancelando" />
               </div>
             </div>
           </q-card-section>
@@ -818,6 +827,14 @@ export default {
       descuentoPorcentaje: 0,
       qr: false,
       qrId: null,
+      qrMonto: null,
+      qrVerificando: false,
+      qrConsultando: false,
+      qrConfirmado: false,
+      qrRevision: false,
+      qrAviso: '',
+      qrVentaId: null,
+      qrComprobante: null,
       qrImage: null,
       qrGenerando: false,
       qrCancelando: false,
@@ -1361,6 +1378,7 @@ export default {
 
     async saleInsert () {
       if (this.ventaEnviando || this.ventaDesmontada || this.saleCompleted) return
+      if (this.qrGenerando || (!this.pendingSale && this.qrId && !this.qrComprobante)) return
       if (!this.pendingSale && (!this.saleDialog || !this.$store.productosVenta.length)) return
       this.ventaEnviando = true
       this.loading = true
@@ -1402,7 +1420,8 @@ export default {
         p.subTotal = redondearMoneda(p.cantidadPedida * p.precioVenta)
       })
       const data = {
-        request_id: createComboGroup(),
+        request_id: this.qrComprobante?.request_id || createComboGroup(),
+        ...(this.qrComprobante && { qrConfirmation: this.qrComprobante.confirmation }),
         montoTotal: this.totalFinal,
         client: this.client,
         aporte: redondearMoneda(this.aporte),
@@ -1641,6 +1660,7 @@ export default {
 
     // ===== PAGO CON QR (Baneco) =====
     generarQr () {
+      if (this.qrGenerando || this.qrId || this.pendingSale) return
       const amount = this.montoParaQr
       if (!amount || amount <= 0) return
 
@@ -1649,7 +1669,9 @@ export default {
         amount,
         description: `Venta ${this.client?.nombreRazonSocial || ''}`.trim()
       }).then(res => {
+        if (!this.saleDialog || this.ventaDesmontada || !this.qrGenerando) return
         this.qrGenerando = false
+        this.qrMonto = amount
         this.qrId = res.data.qrId
         this.qrImage = res.data.qrImage
         this.iniciarPollingQr()
@@ -1682,34 +1704,78 @@ export default {
       }
     },
 
-    consultarEstadoQr () {
-      if (!this.qrId) return
-      this.$axios.get(`qr/estado/${this.qrId}`).then(res => {
-        const statusQrCode = res.data.statusQrCode
-        if (statusQrCode === 1) {
-          // Pagado: la venta se realiza directamente (metodoPago ya es 'Qr' o 'Personalizado')
-          this.detenerPollingQr()
-          this.saleInsert()
-        } else if (statusQrCode === 9) {
-          // Anulado (desde el banco o por otro medio)
+    async consultarEstadoQr (manual = false) {
+      const id = this.qrId
+      if (!id || this.ventaDesmontada || !this.saleDialog || this.qrCancelando || this.ventaEnviando || this.pendingSale || this.qrVentaId) return
+      // Un clic durante la consulta automática aprovecha esa misma respuesta.
+      if (manual) this.qrVerificando = true
+      if (this.qrConsultando) return
+      this.qrConsultando = true
+      try {
+        const { data } = await this.$axios.get(`qr/estado/${encodeURIComponent(id)}`, { params: { amount: this.qrMonto }, timeout: 15000 })
+        if (id !== this.qrId || this.ventaDesmontada || !this.saleDialog || this.qrCancelando) return
+        if (data.statusQrCode === 0 && !this.qrConfirmado && !this.qrRevision) {
+          this.qrAviso = ''
+          if (this.qrVerificando) this.$q.notify({ type: 'info', message: 'El banco aún no confirma el pago.' })
+          return
+        }
+        if (data.statusQrCode === 9 && !this.qrConfirmado && !this.qrRevision) {
           this.$alert.error('El QR fue anulado')
           this.resetQrState()
+          return
         }
-      }).catch(err => {
-        console.warn('Error consultando estado de QR:', err)
-      })
+        this.detenerPollingQr()
+        this.qrRevision = true
+        if (data.sale_id) {
+          this.qrVentaId = data.sale_id
+          this.qrAviso = 'Este QR ya está vinculado a la venta #' + data.sale_id + '. No vuelva a cobrar.'
+          return
+        }
+        if (data.statusQrCode !== 1 || !data.confirmation || !data.request_id ||
+            Math.round(this.montoParaQr * 100) !== Math.round(this.qrMonto * 100) ||
+            !['Qr', 'Personalizado'].includes(this.metodoPago)) {
+          this.qrAviso = 'Revise el importe y el estado en Pagos QR. No vuelva a cobrar.'
+          return
+        }
+        this.qrConfirmado = true
+        this.qrAviso = ''
+        this.qrComprobante = data
+        await this.saleInsert()
+        if (this.qrId === id && !this.saleCompleted) {
+          this.qrAviso = 'Venta pendiente de registro. No vuelva a cobrar. ' +
+            (this.pendingSale ? 'Compruebe la venta.' : 'Corrija el error y pulse Verificar pago.')
+        }
+      } catch (err) {
+        if (id !== this.qrId || this.ventaDesmontada || this.qrCancelando) return
+        if (err.response?.data?.review) {
+          this.detenerPollingQr()
+          this.qrRevision = true
+          this.qrAviso = err.response.data.message
+        } else {
+          this.qrAviso = 'No se pudo verificar el pago. Vuelva a verificar antes de cobrar.'
+        }
+      } finally {
+        if (id === this.qrId) {
+          this.qrComprobante = null
+          this.qrConsultando = false
+          this.qrVerificando = false
+        }
+      }
     },
 
-    cancelarQr () {
-      if (!this.qrId) return
+    async cancelarQr () {
+      const id = this.qrId
+      if (!id || this.qrCancelando || this.qrConsultando || this.qrVerificando || this.qrRevision || this.ventaEnviando) return
       this.qrCancelando = true
-      this.$axios.post('qr/cancelar', { qrId: this.qrId }).then(() => {
+      try {
+        await this.$axios.post('qr/cancelar', { qrId: id }, { timeout: 15000 })
+        if (id === this.qrId) this.resetQrState()
+      } catch {
+        if (id !== this.qrId || this.ventaDesmontada) return
         this.qrCancelando = false
-        this.resetQrState()
-      }).catch(err => {
-        this.qrCancelando = false
-        this.$alert.error(err.response?.data?.message || 'No se pudo cancelar el QR')
-      })
+        await this.consultarEstadoQr(true)
+        if (id === this.qrId && !this.qrRevision) this.$alert.error('No se pudo confirmar la anulación del QR.')
+      }
     },
 
     resetQrState () {
@@ -1717,6 +1783,14 @@ export default {
       clearTimeout(this._qrCopyTimer)
       const teniaQr = !!this.qrId
       this.qrId = null
+      this.qrMonto = null
+      this.qrVerificando = false
+      this.qrConsultando = false
+      this.qrConfirmado = false
+      this.qrRevision = false
+      this.qrAviso = ''
+      this.qrVentaId = null
+      this.qrComprobante = null
       this.qrImage = null
       this.qrGenerando = false
       this.qrCancelando = false
@@ -2595,6 +2669,13 @@ export default {
 </script>
 
 <style scoped>
+.qr-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.qr-actions :deep(.q-btn) { border-radius: 9px; min-height: 38px; padding: 6px 12px; }
+.qr-actions :deep(.q-icon) { font-size: 19px; }
+@media (max-width: 599px) {
+  .qr-actions :deep(.q-btn:first-child) { width: 100%; }
+  .qr-actions :deep(.q-btn:not(:first-child)) { flex: 1 1 auto; }
+}
 .sale-toolbar-column { padding: 0 0 6px 10px; }
 .sale-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; min-height: 44px; }
 .sale-toolbar :deep(.q-btn) { min-height: 36px; border-radius: 10px; font-size: 12px; font-weight: 600; letter-spacing: 0; }

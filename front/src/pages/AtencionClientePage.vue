@@ -1,5 +1,5 @@
 <template>
-  <q-page class="support-page">
+  <q-page ref="supportPage" class="support-page" :class="{ 'chat-open': selected && !demo, 'demo-page': demo }">
     <header class="support-topbar">
       <div class="topbar-left">
         <div class="brand-mark" aria-hidden="true">
@@ -7,8 +7,8 @@
         </div>
         <h1>Atención al cliente</h1>
         <span class="scope-pill" :class="isAdmin ? 'scope-admin' : 'scope-branch'">
-          <q-icon :name="isAdmin ? 'shield' : 'storefront'" size="13px" />
-          {{ demo ? `Demo · ${branchName}` : (isAdmin ? 'Admin · Todas las sucursales' : branchName) }}
+          <q-icon :name="isAdmin ? 'shield' : 'storefront'" size="13px" class="flex-shrink-0" />
+          <span class="ellipsis">{{ demo ? `Demo · ${branchName}` : (isAdmin ? 'Admin · Todas las sucursales' : branchName) }}</span>
         </span>
         <span
           class="live-pill"
@@ -21,7 +21,9 @@
         </span>
       </div>
 
-      <div class="topbar-actions">
+      <q-btn v-if="!demo" class="mobile-tools" flat round icon="more_horiz" aria-label="Herramientas de atención"
+             :aria-expanded="toolsOpen" @click="toolsOpen = !toolsOpen" />
+      <div class="topbar-actions" :class="{ expanded: toolsOpen || demo }">
         <q-btn
           v-if="!demo"
           flat
@@ -40,10 +42,10 @@
           </q-tooltip>
         </q-btn>
         <template v-if="isAdmin && !demo">
-          <q-btn flat dense no-caps class="admin-btn btn-catalog" icon="medication" label="Catálogo del Bot" @click="botCatalogOpen = true" />
-          <q-btn flat dense no-caps class="admin-btn btn-ai" icon="smart_toy" label="Control de IA" @click="aiPanelOpen = true" />
-          <q-btn flat dense no-caps class="admin-btn btn-demo" icon="visibility" label="Probar demostración" @click="startDemo" />
-          <q-btn unelevated dense no-caps color="teal-8" class="admin-btn btn-new" icon="add" label="Nuevo caso" :disable="!store.user?.id" @click="openCreate" />
+          <q-btn flat dense no-caps class="admin-btn btn-catalog" icon="medication" label="Catálogo del Bot" @click="toolsOpen = false; botCatalogOpen = true" />
+          <q-btn flat dense no-caps class="admin-btn btn-ai" icon="smart_toy" label="Control de IA" @click="toolsOpen = false; aiPanelOpen = true" />
+          <q-btn flat dense no-caps class="admin-btn btn-demo" icon="visibility" label="Probar demostración" @click="toolsOpen = false; startDemo()" />
+          <q-btn unelevated dense no-caps color="teal-8" class="admin-btn btn-new" icon="add" label="Nuevo caso" :disable="!store.user?.id" @click="toolsOpen = false; openCreate()" />
         </template>
         <q-btn v-else-if="demo" outline dense no-caps color="amber-10" class="admin-btn" icon="close" label="Salir de demostración" @click="leaveDemo" />
       </div>
@@ -67,8 +69,10 @@
               dense
               clearable
               class="search-input"
-              placeholder="Buscar cliente, vendedor o pedido…"
-              aria-label="Buscar cliente o pedido"
+              placeholder="Nombre, teléfono o pedido…"
+              aria-label="Buscar cliente, vendedor, teléfono o pedido"
+              enterkeyhint="search"
+              @keyup.enter="$event.target.blur()"
             >
               <template #prepend><q-icon name="search" size="18px" /></template>
             </q-input>
@@ -233,7 +237,7 @@
           </q-avatar>
 
           <div class="chat-person">
-            <div class="person-top">
+            <div class="person-top" :class="{ expanded: actionsOpen }">
               <strong>{{ selected.name }}</strong>
               <span class="tag-chip" :class="`tag-tone-${chatTone(selected)}`">
                 <span class="tag-dot" :class="{ 'pulse-dot': chatTone(selected) === 'new', 'pulse-dot-blue': selected.is_vendor && awaitingHumanReply(selected) }" />{{ chatToneLabel(selected) }}
@@ -266,7 +270,9 @@
             </div>
           </div>
 
-          <div class="chat-actions">
+          <q-btn flat round class="mobile-tools" icon="more_vert" aria-label="Acciones del chat"
+                 :aria-expanded="actionsOpen" @click="actionsOpen = !actionsOpen" />
+          <div class="chat-actions" :class="{ expanded: actionsOpen }">
             <q-btn-dropdown
               v-if="canTagSelected"
               split
@@ -321,7 +327,7 @@
               @click="claimAsAdmin"
             />
             <q-btn
-              v-if="!selected.is_vendor && (!receivesMessenger || selected.bot_enabled || selected.mode === 'bot') && selected.status !== 'resolved' && (demo || isAdmin || selected.mode === 'bot' || selected.branch_id)"
+              v-if="canToggleBot && !(isMobile && selected.mode === 'bot')"
               unelevated
               no-caps
               dense
@@ -357,7 +363,7 @@
               :disable="busy"
               @click="reopenChat"
             />
-            <q-btn flat round dense icon="info_outline" color="blue-grey-7" aria-label="Ver detalles del pedido" @click="detailsOpen = true">
+            <q-btn flat round dense icon="info_outline" color="blue-grey-7" aria-label="Ver detalles del pedido" @click="actionsOpen = false; detailsOpen = true">
               <q-tooltip>Detalles y asignación</q-tooltip>
             </q-btn>
             <q-btn
@@ -389,7 +395,7 @@
           </span>
 
           <q-badge
-            v-if="assistantIndicator"
+            v-if="assistantIndicator && !(isMobile && canToggleBot && selected.mode === 'bot')"
             outline
             class="indicator-badge"
             :color="selected.bot_indicator === 'interpretation_error' ? 'deep-orange-9' : (selected.mode === 'bot' ? 'deep-purple-8' : 'blue-9')"
@@ -397,6 +403,8 @@
             {{ assistantIndicator }}
           </q-badge>
 
+          <q-btn v-if="isMobile && canToggleBot && selected.mode === 'bot'" unelevated no-caps color="teal-8"
+                 icon="person" label="Atender yo" :disable="busy" @click="toggleMode" />
           <q-btn
             v-if="needsAdminClaim"
             unelevated
@@ -407,6 +415,17 @@
             label="Atender yo (Admin)"
             :disable="busy"
             @click="claimAsAdmin"
+          />
+          <q-btn
+            v-if="isMobile && !demo && isAdmin && !selected.is_vendor && !selected.branch_id && selected.status !== 'resolved' && branches.length"
+            outline
+            dense
+            no-caps
+            color="deep-orange-9"
+            icon="storefront"
+            label="Designar"
+            :disable="busy"
+            @click="actionsOpen = false; detailsOpen = true"
           />
 
           <form
@@ -479,7 +498,7 @@
           <q-icon name="chevron_right" size="18px" />
         </div>
 
-        <div ref="messageList" class="message-list" role="log" aria-live="polite" aria-label="Historial de mensajes">
+        <div ref="messageList" class="message-list" role="log" aria-live="polite" aria-label="Historial de mensajes" @scroll.passive="onMessageListScroll">
           <div v-if="demo" class="demo-divider">CONVERSACIÓN DE EJEMPLO</div>
           <div v-if="selected.before" class="text-center q-mb-sm">
             <q-btn flat dense no-caps size="sm" color="teal-8" icon="history" label="Ver mensajes anteriores" :disable="busy" @click="loadOlder" />
@@ -707,8 +726,9 @@
               no-caps
               :color="composeKind === 'note' ? 'amber-9' : 'teal-8'"
               class="send-btn"
+              :aria-label="sendLabel"
               :icon="composeKind === 'note' ? 'sticky_note_2' : (externalReply || demo ? 'send' : 'save')"
-              :label="sendLabel"
+              :label="isMobile ? undefined : sendLabel"
               :disable="!canCompose || (!draft.trim() && !(externalReply && attachment))"
               @click="submit"
             />
@@ -733,7 +753,7 @@
     <SupportAiPanel v-if="!demo && api && isAdmin" v-model="aiPanelOpen" :api="api" @saved="refresh" @open-catalog="aiPanelOpen = false; botCatalogOpen = true" />
     <SupportBotCatalogDialog v-if="!demo && api && isAdmin" v-model="botCatalogOpen" :api="api" />
 
-    <q-dialog v-model="detailsOpen" position="right">
+    <q-dialog v-model="detailsOpen" :position="isMobile ? 'bottom' : 'right'">
       <q-card v-if="selected" class="support-details">
         <q-card-section class="row items-center justify-between q-py-sm">
           <h2>Detalles de atención</h2>
@@ -885,7 +905,7 @@
 </template>
 
 <script setup>
-import { computed, getCurrentInstance, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, getCurrentInstance, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { useCounterStore } from 'stores/example-store'
@@ -923,6 +943,59 @@ const conversations = ref([])
 const selectedId = ref(null)
 const detail = ref(null)
 const search = ref('')
+const toolsOpen = ref(false)
+const actionsOpen = ref(false)
+const supportPage = ref(null)
+const mobileViewport = ref(typeof window !== 'undefined' ? window.innerWidth <= 760 : false)
+const stickToBottom = ref(true)
+let headerResizeObserver = null
+function onMessageListScroll () {
+  const list = messageList.value
+  if (!list) return
+  stickToBottom.value = (list.scrollHeight - list.scrollTop - list.clientHeight) < 64
+}
+function resizeInbox () {
+  mobileViewport.value = window.innerWidth <= 760
+  const el = supportPage.value?.$el
+  const viewport = window.visualViewport
+  if (!el) return
+  const vw = viewport?.width || window.innerWidth
+  const vh = viewport?.height || window.innerHeight
+  if (window.innerWidth > 760 || (viewport && viewport.scale !== 1 && vw > 760)) {
+    el.style.removeProperty('--inbox-height')
+    return
+  }
+  const offsetTop = viewport?.offsetTop || 0
+  const top = Math.max(0, el.getBoundingClientRect().top - offsetTop)
+  el.style.setProperty('--inbox-height', Math.max(220, Math.floor(vh - top)) + 'px')
+  if (stickToBottom.value && messageList.value) {
+    messageList.value.scrollTop = messageList.value.scrollHeight
+    requestAnimationFrame(() => {
+      if (stickToBottom.value && messageList.value) {
+        messageList.value.scrollTop = messageList.value.scrollHeight
+      }
+    })
+  }
+}
+onMounted(() => {
+  resizeInbox()
+  window.visualViewport?.addEventListener('resize', resizeInbox)
+  window.visualViewport?.addEventListener('scroll', resizeInbox)
+  window.addEventListener('resize', resizeInbox)
+  const appHeader = document.querySelector('.q-header')
+  if (appHeader && typeof ResizeObserver !== 'undefined') {
+    headerResizeObserver = new ResizeObserver(() => resizeInbox())
+    headerResizeObserver.observe(appHeader)
+  }
+})
+onBeforeUnmount(() => {
+  window.visualViewport?.removeEventListener('resize', resizeInbox)
+  window.visualViewport?.removeEventListener('scroll', resizeInbox)
+  window.removeEventListener('resize', resizeInbox)
+  headerResizeObserver?.disconnect()
+  headerResizeObserver = null
+})
+watch(selectedId, () => { actionsOpen.value = toolsOpen.value = false })
 const filter = ref('all')
 const tagFilter = ref('')
 const tagSaving = ref(false)
@@ -1037,6 +1110,12 @@ const businessAvatar = `${import.meta.env.BASE_URL}icons/favicon-96x96.png`
 const avatarClasses = { customer: 'customer-avatar', agent: 'agent-avatar', bot: 'bot-avatar', whatsapp_app: 'business-avatar' }
 const avatarIcons = { agent: 'support_agent', bot: 'smart_toy' }
 const selected = computed(() => demo.value ? conversations.value.find(chat => chat.id === selectedId.value) : detail.value)
+const isMobile = computed(() => mobileViewport.value || $q.screen.width <= 760)
+const canToggleBot = computed(() => {
+  const chat = selected.value
+  return chat && !chat.is_vendor && (!receivesMessenger.value || chat.bot_enabled || chat.mode === 'bot') &&
+    chat.status !== 'resolved' && (demo.value || isAdmin.value || chat.mode === 'bot' || chat.branch_id)
+})
 const externalReply = computed(() => !demo.value && composeKind.value === 'reply' && ['whatsapp', 'messenger'].includes(selected.value?.source))
 const receivesMessenger = computed(() => selected.value?.source === 'messenger')
 const photoOnly = computed(() => externalReply.value && receivesMessenger.value && Boolean(attachment.value))
@@ -1197,6 +1276,12 @@ const modeHint = computed(() => {
 })
 
 const placeholder = computed(() => {
+  if (isMobile.value) {
+    if (selected.value?.status === 'resolved') return 'Reabre el chat para escribir'
+    if (composeKind.value === 'note') return 'Nota interna…'
+    if (selected.value?.mode === 'bot') return 'Pulsa «Atender yo»'
+    return 'Escribe un mensaje…'
+  }
   if (selected.value?.status === 'resolved') return 'Reabre la atención para escribir…'
   if (composeKind.value === 'note') return 'Escribe una nota interna para el equipo… (Ctrl + Enter)'
   if (selected.value?.is_vendor) return 'Escribe tu mensaje para el vendedor… (Ctrl + Enter para enviar)'
@@ -1221,11 +1306,18 @@ function searchableChatText (chat) {
   const tagWords = (Array.isArray(chat?.tags) ? chat.tags : []).map(t => t === 'compro' ? 'compro' : t).join(' ')
   return `${chat.name} ${chat.vendor_company || ''} ${chat.order?.number || ''} ${tagWords}`
 }
+function phoneSearch () {
+  const input = (search.value || '').replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u00A0\u202F]+/g, ' ').trim()
+  if (!input || !/^\+?[\d\s().-]+$/.test(input)) return ''
+  const digits = input.replace(/\D/g, '').replace(/^00591/, '591')
+  return digits.length >= 4 && digits.length <= 15 ? digits.replace(/^591(?=\d{4,8}$)/, '') : ''
+}
 const filtered = computed(() => {
   if (!demo.value) return conversations.value
   return conversations.value.filter(chat => matchesFilterTab(chat, filter.value) &&
     matchesTagFilter(chat, tagFilter.value) &&
-    normalize(searchableChatText(chat)).includes(normalize(search.value)))
+    (normalize(searchableChatText(chat)).includes(normalize(search.value)) ||
+      (phoneSearch() && chat.customer_phone?.replace(/\D/g, '').includes(phoneSearch()))))
     .sort((a, b) => lastMessage(b).at - lastMessage(a).at)
 })
 const lastMessage = chat => chat.preview || chat.messages?.[chat.messages.length - 1]
@@ -1529,6 +1621,7 @@ function append (chat, author, text) {
 function claimAsAdmin () {
   const chat = selected.value
   if (!chat || demo.value || chat.status === 'resolved') return
+  actionsOpen.value = false
   runAction(() => api.patch(`support/cases/${chat.id}`, { action: 'manual' }), async data => {
     if (selectedId.value === chat.id) {
       setDetail(data)
@@ -1541,6 +1634,7 @@ function claimAsAdmin () {
 function toggleMode () {
   const chat = selected.value
   if (!chat || chat.status === 'resolved') return
+  actionsOpen.value = false
   if (!demo.value) {
     if (chat.mode === 'bot') {
       runAction(() => api.patch(`support/cases/${chat.id}`, { action: 'manual' }), async data => {
@@ -1582,6 +1676,7 @@ function toggleMode () {
 function resolveChat () {
   const chat = selected.value
   if (!chat) return
+  actionsOpen.value = false
   $q.dialog({
     title: 'Resolver atención',
     message: 'Podrás reabrir el caso para continuar.',
@@ -1601,6 +1696,7 @@ function resolveChat () {
 
 function reopenChat () {
   if (!selected.value) return
+  actionsOpen.value = false
   if (!demo.value) {
     changeState('reopen')
     return
@@ -1708,6 +1804,7 @@ watch(selectedId, clearAttachment, { flush: 'sync' })
 onBeforeUnmount(clearAttachment)
 
 watch([selectedId, () => lastMessage({ messages: selected.value?.messages })?.id], async () => {
+  stickToBottom.value = true
   await nextTick()
   if (messageList.value) messageList.value.scrollTop = messageList.value.scrollHeight
 })
@@ -1746,7 +1843,7 @@ function applyLiveChange ({ id, case: chat, messages }) {
   const matching = chat && matchesFilterTab(chat, filter.value) &&
     matchesTagFilter(chat, tagFilter.value) &&
     (!isAdmin.value || filter.value === 'vendors' || branchFilter.value === null || (Number(chat.branch_id) || 0) === Number(branchFilter.value)) &&
-    normalize(searchableChatText(chat)).includes(normalize(search.value.trim()))
+    (normalize(searchableChatText(chat)).includes(normalize(search.value?.trim())) || (existing && phoneSearch()))
   if (!existing && (!matching || page.value > 1)) return
   const rows = conversations.value.filter(item => item.id !== id)
   if (matching) rows.push(chat)
@@ -1798,6 +1895,10 @@ watch([() => store.user?.id, demo],
 
     function onMessagesUpdated (e) {
       if (Array.isArray(e?.detail?.changes)) {
+        // Los eventos no contienen teléfonos. Solo el servidor puede evaluar este filtro.
+        if (phoneSearch()) {
+          for (const change of e.detail.changes) changed.add(Number(change.id))
+        }
         pendingChanges.push(...e.detail.changes)
         schedule()
         return
@@ -2677,21 +2778,87 @@ h3 { font-size: 14px; line-height: 1.35; font-weight: 700; }
 .detail-order p { margin: 8px 0; font-size: 12.5px; }
 .detail-hint { font-size: 12px; color: #64748b; margin-top: 10px; }
 
-.mobile-back { display: none; }
+.mobile-back, .mobile-tools { display: none; }
 
 @media (max-width: 1100px) {
   .inbox-panel { width: 280px; }
   .composer-channel { display: none; }
 }
 @media (max-width: 760px) {
-  .support-page { padding: 6px 8px; height: calc(100dvh - 50px); }
+  .support-page {
+    height: var(--inbox-height, calc(100dvh - 50px));
+    min-height: 0 !important;
+    padding: 0 0 env(safe-area-inset-bottom, 0);
+    background: white;
+  }
+  .support-workspace { border: none; border-radius: 0; box-shadow: none; }
+  .support-topbar { margin: 0; padding: 4px 10px; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid #eef2f6; }
+  .chat-open .support-topbar { display: none; }
+  .topbar-left { flex: 1; min-width: 0; gap: 6px; flex-wrap: nowrap; }
+  .topbar-left h1 { font-size: 15px; white-space: nowrap; flex-shrink: 0; }
+  .brand-mark, .demo-page .live-pill { display: none; }
+  .scope-pill { font-size: 11px; padding: 2px 7px; flex: 0 1 auto; min-width: 0; }
+  .live-pill { flex-shrink: 0; }
+  .topbar-actions:not(.expanded), .chat-actions:not(.expanded) { display: none; }
+  .topbar-actions.expanded, .chat-actions.expanded { flex-wrap: wrap; gap: 6px; flex-basis: 100%; padding-top: 4px; }
+  .topbar-actions .admin-btn, .chat-actions :deep(.q-btn) { min-height: 40px; }
+  .mobile-back, .mobile-tools { display: inline-flex; width: 42px; height: 42px; flex-shrink: 0; }
   .inbox-panel { width: 100%; border-right: 0; }
+  .inbox-top { padding: 6px 10px 8px; gap: 6px; }
+  .search-input :deep(.q-field__control),
+  .search-input :deep(.q-field__marginal),
+  .branch-select :deep(.q-field__control),
+  .branch-select :deep(.q-field__marginal) {
+    min-height: 38px;
+    height: 38px;
+  }
+  .search-input :deep(input), .composer-field :deep(textarea) { font-size: 16px; }
+  .status-filter-bar, .tag-filter-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .status-filter-bar::-webkit-scrollbar, .tag-filter-bar::-webkit-scrollbar { display: none; }
+  .status-filter-pill, .tag-filter-pill { flex-shrink: 0; min-height: 34px; font-size: 12px; }
+  .conversation-item { padding: 11px 12px; }
+  .conversation-list, .message-list { overscroll-behavior: contain; }
   .welcome-panel { display: none; }
   .has-selection .inbox-panel { display: none; }
-  .mobile-back { display: inline-flex; }
-  .chat-header { padding: 8px; gap: 6px; }
+  .chat-header { padding: 5px 6px; gap: 4px; flex-wrap: wrap; }
   .chat-header > .q-avatar { display: none; }
-  .composer-input-row { flex-direction: column; align-items: stretch; }
-  .send-btn { width: 100%; }
+  .person-top { flex-wrap: nowrap; }
+  .person-top strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .person-top:not(.expanded) .tag-chip:not([class*="tag-source-"]) { display: none; }
+  .person-top.expanded { flex-wrap: wrap; }
+  .person-top.expanded strong { white-space: normal; overflow-wrap: anywhere; }
+  .customer-phone :deep(.q-btn) { min-width: 34px; min-height: 30px; }
+  .mode-bar { padding: 5px 10px; gap: 6px; }
+  .mode-copy { min-width: 0; }
+  .mode-hint, .mode-sep, .quick-assign, .order-branch { display: none; }
+  .order-strip { padding: 5px 10px; gap: 5px; flex-wrap: wrap; }
+  .message-list { min-height: 0; padding: 10px 8px; }
+  .message-bubble { padding: 8px 11px; }
+  .composer { padding: 6px 8px calc(8px + env(safe-area-inset-bottom, 0)); }
+  .composer-bar { gap: 4px; margin-bottom: 5px; }
+  .composer-bar :deep(.q-btn) { min-height: 32px; font-size: 11.5px !important; }
+  .composer-input-row { gap: 6px; align-items: flex-end; }
+  .composer-field { min-width: 0; }
+  .composer-field :deep(.q-field__control) { border-radius: 18px; padding: 0 11px; }
+  .composer-field :deep(textarea) { max-height: min(96px, 18dvh); }
+  .composer-input-row > :deep(.q-btn) { width: 42px; height: 42px; flex-shrink: 0; }
+  .send-btn { border-radius: 50%; padding: 0; }
+  .send-btn :deep(.q-btn__content > span) { display: none !important; }
+  .send-btn :deep(.q-icon) { margin: 0; }
+  .attachment-preview .photo-hint { display: none; }
+  .support-details { width: 100%; max-width: 100vw; max-height: 86dvh; border-radius: 16px 16px 0 0; }
+}
+@media (max-width: 760px) and (max-height: 500px) {
+  .chat-header { padding: 3px 6px; }
+  .customer-phone { display: none; }
+  .mode-bar, .order-strip { padding: 3px 10px; }
+  .composer { padding: 4px 8px 5px; }
+  .composer-bar { margin-bottom: 3px; }
+  .composer-bar :deep(.q-btn) { min-height: 28px; }
 }
 </style>

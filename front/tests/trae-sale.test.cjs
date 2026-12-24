@@ -35,7 +35,7 @@ function sale () {
   const state = {
     $store: { canalVenta: 'sucursal', productosVenta: [{ id: 1, precio: '100.00', precioVenta: '92.00', cantidadVenta: 2 }] },
     $alert: { error: message => errors.push(message) },
-    agencia_id: 1,
+    agencia_id: 1, agencias: [{ id: 1, sucursal: 1 }],
     cambiandoCanal: false,
     saleDialog: false,
     aporte: 2,
@@ -67,6 +67,72 @@ function billing () {
 }
 
 const registered = { id: 55, venta: 'F', numeroFactura: 1, estado: 'ACTIVO' }
+
+function qrBilling () {
+  const state = billing()
+  Object.assign(state, { qrId: '26120401016635119947', qrMonto: 184, montoParaQr: 184, metodoPago: 'Qr', notifySocket () {} })
+  return state
+}
+
+const paid = { data: { statusQrCode: 1, request_id: '12345678-1234-5678-9234-123456789000', confirmation: 'proof' } }
+
+test('QR manual and automatic verification share one lookup and submit only once', async () => {
+  const state = qrBilling()
+  let resolve, checks = 0, saves = 0
+  state.$axios.get = (url, options) => {
+    assert.equal(url, 'qr/estado/26120401016635119947')
+    assert.equal(options.params.amount, 184)
+    checks++
+    return new Promise(done => { resolve = done })
+  }
+  state.$axios.post = async (url, data) => {
+    assert.equal(url, 'sales')
+    assert.equal(data.qrConfirmation, 'proof')
+    assert.equal(data.request_id, paid.data.request_id)
+    saves++
+    return { data: registered }
+  }
+  const check = state.consultarEstadoQr()
+  await state.consultarEstadoQr(true)
+  await state.saleInsert()
+  assert.equal(saves, 0)
+  resolve(paid)
+  await check
+  assert.equal(checks, 1)
+  assert.equal(saves, 1)
+  assert.equal(state.saleCompleted, true)
+})
+
+test('QR pending, mismatch, stale response, reuse or bank failure never submit', async () => {
+  for (const result of ['pending', 'mismatch', 'stale', 'linked', 'offline']) {
+    const state = qrBilling()
+    let saves = 0
+    state.saleInsert = async () => { saves++ }
+    state.$axios.get = async () => {
+      if (result === 'pending') return { data: { statusQrCode: 0 } }
+      if (result === 'offline') throw new Error('offline')
+      if (result === 'linked') return { data: { statusQrCode: 1, sale_id: 42 } }
+      if (result === 'stale') state.qrId = 'other'
+      if (result === 'mismatch') state.montoParaQr = 120
+      return paid
+    }
+    await state.consultarEstadoQr(true)
+    assert.equal(saves, 0)
+    if (result === 'linked') assert.match(state.qrAviso, /#42/)
+  }
+})
+
+test('QR cancellation rejection verifies once and shows paid when sale registration fails', async () => {
+  const state = qrBilling()
+  let checks = 0
+  state.$axios.post = async () => { throw new Error('cancel rejected') }
+  state.$axios.get = async () => { checks++; return paid }
+  state.saleInsert = async () => {}
+  await state.cancelarQr()
+  assert.equal(checks, 1)
+  assert.equal(state.qrConfirmado, true)
+  assert.match(state.qrAviso, /No vuelva a cobrar/)
+})
 
 test('double submit sends only one invoice request even if another loader clears loading', async () => {
   const state = billing()
